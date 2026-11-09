@@ -28,6 +28,10 @@ coverage
 *.tsbuildinfo
 .vscode
 
+# mutation testing: sandbox copies and reports
+.stryker-tmp/
+reports/
+
 # tooling debris
 .pi-submarine-watch-*.log
 bazqux-*.xml

@@ -19,6 +19,7 @@
     "test": "bun test",
     "test:webview": "bun run build && WEBVIEW=1 bun test test/webview.test.ts",
     "test:dev": "WEBVIEW=1 bun test test/dev-smoke.test.ts",
+    "mutation": "bunx stryker run",
     "typecheck": "bunx --bun tsc --noEmit",
     "lint": "oxlint .",
     "format": "bun fmt",
@@ -37,7 +38,9 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@hughescr/stryker-bun-runner": "^1.6.0",
     "@solidjs/vite-plugin": "3.0.0-next.56",
+    "@stryker-mutator/core": "^10.1.1",
     "@tailwindcss/cli": "^4.3.4",
     "@types/bun": "^1.4.4",
     "drizzle-kit": "^0.31.11",

@@ -126,6 +126,11 @@ bun run test:webview        # real-browser behavior suite (Bun.WebView → headl
                             # Linux, WKWebView on macOS): rebuilds, boots the app, exercises
                             # the Sanitizer/display pipeline. Needs Chrome; skip on a bare box.
 bun run typecheck           # types (tsc --noEmit; Solid's JSX types come from @solidjs/web)
+bun run mutation            # mutation testing (Stryker + @hughescr/stryker-bun-runner, unit
+                            # suite only): asks whether a test fails when the code changes.
+                            # ~3 min for the whole app; incremental, so later runs are shorter.
+                            # Report: reports/mutation/. Report-only (`break: null`) — the
+                            # total is dragged down by UI code no unit test reaches.
 ```
 
 Non-obvious tooling facts (all learned the hard way):
@@ -148,6 +153,10 @@ Non-obvious tooling facts (all learned the hard way):
 - Want a throwaway login for manual poking? `bun run scripts/seed-test-user.ts` seeds a
   passwordless `test` user from the real account's feeds (`--delete` removes it). Never keep
   a passwordless account on the public login form.
+- Mutation testing copies the repo into `.stryker-tmp/` once per worker: `data/` and
+  `import-dump/` must stay in `ignorePatterns` (hundreds of MB each), and `src/startup-cli.ts`
+  must stay out of `mutate` — the runner imports every mutated file to record coverage, and
+  that file's module body starts the scheduler inside the test run.
 
 One package lives at the repository root: `bun run dev` boots the reader, reading
 `data/reader.sqlite` (or `READER_DB_PATH`). `dev` runs two processes: Vite (the web

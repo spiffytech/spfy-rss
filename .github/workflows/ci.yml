@@ -3,6 +3,10 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    # Nightly mutation run — see the `mutation` job.
+    - cron: '17 4 * * *'
+  workflow_dispatch:
 
 jobs:
   check:
@@ -18,3 +22,27 @@ jobs:
       - run: bun run typecheck
       - run: bun test
       - run: bun run build
+
+  mutation:
+    # A quality report, not a gate: it asks "would a test have caught this?"
+    # across the whole app, which takes minutes and scores UI layers that no
+    # unit test reaches. Nightly and on demand only — read the artifact.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      # Stryker itself is a Node program; only the tests run under Bun.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: bun run mutation
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-report
+          path: reports/mutation/
+          retention-days: 14

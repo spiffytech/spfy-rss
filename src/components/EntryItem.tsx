@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, untrack } from 'solid-js'
+import { Show, createEffect, createSignal, onFlush, untrack } from 'solid-js'
 
 import type { EntrySummary } from '../shared/types'
 import { READING_TIME_DISPLAY_MIN } from '../shared/prefs'
@@ -36,7 +36,10 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
     () => showContent(),
     (show) => {
       if (show) {
-        setMounted(true)
+        // Mount after this flush. Written during the pass that creates the card,
+        // `<Show>` inserts the body twice in Solid 2.0.x and the empty copy lands
+        // first in the DOM, so the sink fills a duplicate nobody sees.
+        onFlush(() => setMounted(true))
         return
       }
       // Collapse animates out, then unmounts (collapsed cards never keep bodies).

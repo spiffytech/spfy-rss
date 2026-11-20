@@ -29,18 +29,18 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
-    "@solidjs/router": "2.0.0-next.43",
-    "@solidjs/web": "2.0.0-rc.21",
+    "@solidjs/router": "^2.0.0",
+    "@solidjs/web": "^2.0.3",
     "dompurify": "^3.4.17",
     "drizzle-orm": "^0.45.4",
     "feedsmith": "^3.0.1",
     "lite-youtube-embed": "^0.3.4",
-    "solid-js": "2.0.0-rc.21",
+    "solid-js": "^2.0.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@hughescr/stryker-bun-runner": "^1.6.0",
-    "@solidjs/vite-plugin": "3.0.0-next.56",
+    "@solidjs/vite-plugin": "^3.0.1",
     "@stryker-mutator/core": "^10.1.1",
     "@tailwindcss/cli": "^4.3.4",
     "@types/bun": "^1.4.4",

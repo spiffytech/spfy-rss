@@ -131,6 +131,9 @@ bun run mutation            # mutation testing (Stryker + @hughescr/stryker-bun-
                             # ~3 min for the whole app; incremental, so later runs are shorter.
                             # Report: reports/mutation/. Report-only (`break: null`) — the
                             # total is dragged down by UI code no unit test reaches.
+bun run mutation:e2e        # real-browser mutation testing of src/lib/display/render.ts:
+                            # every mutant runs two targeted webview tests, ~4 min. Needs Chrome.
+                            # Report: reports/mutation-e2e/.
 ```
 
 Non-obvious tooling facts (all learned the hard way):
@@ -147,9 +150,10 @@ Non-obvious tooling facts (all learned the hard way):
   browser engine — run it after touching `src/lib/display/`. Its `signIn` helper drives the real
   login form (`view.click`/`view.type`): a programmatic `input.value = x` does not reach Solid's
   event handler, and the server functions' wire protocol is internal.
-- The webview suite spawns its own server on a fixed port. A server left behind by an
+- The webview suite spawns its own server on a fixed port by default. A server left behind by an
   interrupted run would serve _its_ database, so the suite refuses to start if the port
-  answers (`kill` the stray `bun server.ts` first).
+  answers (`kill` the stray `bun server.ts` first). `WEBVIEW_PORT=0` picks a free port instead;
+  `mutation:e2e` uses that so its workers can run concurrently.
 - Want a throwaway login for manual poking? `bun run scripts/seed-test-user.ts` seeds a
   passwordless `test` user from the real account's feeds (`--delete` removes it). Never keep
   a passwordless account on the public login form.
@@ -157,6 +161,10 @@ Non-obvious tooling facts (all learned the hard way):
   `import-dump/` must stay in `ignorePatterns` (hundreds of MB each), and `src/startup-cli.ts`
   must stay out of `mutate` — the runner imports every mutated file to record coverage, and
   that file's module body starts the scheduler inside the test run.
+- Browser mutation testing uses Stryker's command runner on purpose: Bun-runner coverage only
+  sees the test process, not Chrome, and would mark nearly every mutant NoCoverage. The inline
+  script in `src/Document.tsx` passes the active mutant ID to the browser only when Stryker sets
+  it; removing that bridge makes mutants survive falsely.
 
 One package lives at the repository root: `bun run dev` boots the reader, reading
 `data/reader.sqlite` (or `READER_DB_PATH`). `dev` runs two processes: Vite (the web

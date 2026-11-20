@@ -20,6 +20,7 @@
     "test:webview": "bun run build && WEBVIEW=1 bun test test/webview.test.ts",
     "test:dev": "WEBVIEW=1 bun test test/dev-smoke.test.ts",
     "mutation": "bunx stryker run",
+    "mutation:e2e": "bunx stryker run stryker.e2e.conf.mjs",
     "typecheck": "bunx --bun tsc --noEmit",
     "lint": "oxlint .",
     "format": "bun fmt",

@@ -33,6 +33,14 @@ export default function Document(props: { children?: JSX.Element }) {
           href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;1,400;1,500;1,600&display=swap"
           rel="stylesheet"
         />
+        {process.env.__STRYKER_ACTIVE_MUTANT__ !== undefined && (
+          // Stryker sets the active mutant in the test process; the browser
+          // bundle cannot read process.env, so the test server passes it here.
+          // This is also what makes command-runner e2e mutation results honest.
+          <script
+            innerHTML={`window.__stryker__ = { activeMutant: ${JSON.stringify(process.env.__STRYKER_ACTIVE_MUTANT__)} }`}
+          />
+        )}
         <HydrationScript />
       </head>
       <body>

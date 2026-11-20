@@ -20,7 +20,20 @@ import { openDatabase } from '../src/server/db'
 import { epochMs, newCategoryId, newEntryId, newFeedId, newUserId } from '../src/shared/ids'
 
 const enabled = process.env.WEBVIEW === '1'
-const PORT = 4820
+
+/**
+ * Mutation testing runs several copies of this suite at once. `WEBVIEW_PORT=0`
+ * gives each copy its own port; ordinary runs keep the fixed port so a leftover
+ * server is still easy to spot. Bind :0, keep the number, then release it.
+ */
+const freePort = (): number => {
+  const probe = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 204 }) })
+  const { port } = probe
+  probe.stop(true)
+  return port!
+}
+const requestedPort = process.env.WEBVIEW_PORT
+const PORT = requestedPort === '0' ? freePort() : Number(requestedPort ?? 4820)
 const BASE = `http://localhost:${PORT}`
 
 const HOSTILE_HTML = [

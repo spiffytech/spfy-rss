@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { openDatabase } from '../src/server/db'
+import { rebuildEntrySearch } from '../src/server/db/search-sync'
 import { epochMs, newCategoryId, newEntryId, newFeedId, newUserId } from '../src/shared/ids'
 
 const enabled = process.env.WEBVIEW === '1'
@@ -114,6 +115,9 @@ beforeAll(async () => {
     )
   }
   handle.sqlite.run('UPDATE feeds SET parsing_error_count = 1 WHERE id = ?', [feedId])
+  // Searches in this suite must have rows to find: the index is app-maintained
+  // (imports and the fetch pipeline call the sync), and these inserts bypassed it.
+  rebuildEntrySearch(handle.sqlite)
   handle.sqlite.close()
 
   server = spawn('bun', ['server.ts'], {
@@ -741,12 +745,28 @@ it('search stays inside the open view, says so, and can be widened', async () =>
   // visible and escapable: the URL carries `feed` and `search` at once.
   const view = new Bun.WebView({ width: 1100, height: 800 })
   try {
+    restoreUnread()
     await signIn(view)
     await openFeedView(view)
     const feedId = fixtureFeedId()
 
     await view.click('#reader-search')
     await view.type('Plain')
+
+    // The pending spinner is the "it is working" answer while the FTS query is
+    // on the wire. Poll from the moment of typing, because the fixture search is
+    // fast: run after navigation and the indicator would already be gone.
+    const sawPending = await view.evaluate(`
+      (async () => {
+        const deadline = Date.now() + 3000
+        while (Date.now() < deadline) {
+          if (document.querySelector('[data-testid="search-pending"]')) return 'seen'
+          await new Promise((r) => setTimeout(r, 5))
+        }
+        return 'never'
+      })()
+    `)
+    expect(sawPending).toBe('seen')
 
     const scoped = (await view.evaluate(
       until(
@@ -764,6 +784,33 @@ it('search stays inside the open view, says so, and can be widened', async () =>
       ),
     )) as string
     expect(label.length).toBeGreaterThan(0)
+
+    // The Auto-read toggle is meaningless during a search (the row would claim
+    // "enabled" while scroll auto-read is off), so it is not offered.
+    const menuText = (await view.evaluate(
+      `(() => { const d = document.querySelector('dialog'); return d ? d.textContent : '' })()`,
+    )) as string
+    expect(menuText).not.toContain('Auto-read')
+
+    // Auto-read stays off in a search: scrolling matches must not mark them
+    // read. The first page may still be on the wire, so wait for rows first.
+    await view.evaluate(
+      until('const n = document.querySelectorAll("article").length; return n > 0 ? n : 0'),
+    )
+    const readStates = `(() => [...document.querySelectorAll('article')]
+        .slice(0, 5)
+        .map((a) => a.className.includes('bg-gray-100') ? 'read' : 'unread'))()`
+    expect(await view.evaluate(readStates)).not.toContain('read')
+
+    await view.evaluate(`
+        (async () => {
+          const el = document.querySelector('[data-testid="entry-scroll"]')
+          el.scrollTop = 2400
+          await new Promise((resolve) => setTimeout(resolve, 1500))
+          return el.scrollTop
+        })()
+      `)
+    expect(await view.evaluate(readStates)).not.toContain('read')
 
     // One click widens it: the term survives, the feed scope does not.
     await view.click('[data-testid="feed-menu-trigger"]')
@@ -2025,6 +2072,70 @@ it('a poll appends arrivals to an oldest-first window without moving it', async 
     await view.close()
   }
 }, 90_000)
+
+it('two polls racing the tail do not append the same page twice', async () => {
+  // The duplicate report: the arrivals rendered as `… A B A B` at the end of an
+  // oldest-first window. Two polls asked the same "what came after your last
+  // row?" question; the second answer landed after the first had been appended,
+  // so the window grew to hold that page again. Every id then appeared on two
+  // cards — both were marked read, and `j` circled between them because a card
+  // is resolved by id, which finds the first copy.
+  restoreUnread()
+  setFixturePrefs({ hideReadItems: true, sort: 'oldest' })
+  const feedId = fixtureFeedId()
+  const view = new Bun.WebView({ backend: 'chrome', width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await openFeedView(view, feedId)
+    const { rows, total } = await loadAllRows(view)
+    expect(rows).toBe(total)
+
+    insertArrival('Race arrival one')
+    insertArrival('Race arrival two')
+    const before = (await view.evaluate(
+      'document.querySelectorAll("[data-entry-id]").length',
+    )) as number
+
+    // Widen the tail request so the second poll starts while the first is still
+    // on the wire: the timer, the return-to-tab trigger and the deferred poll do
+    // not wait for each other, and none of them waits for an answer.
+    await view.cdp('Network.enable', {})
+    await view.cdp('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 2_500,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    })
+
+    // A real visibilitychange can fire while the document settles; wait out the
+    // trigger's 1s debounce so the polls below are not folded into it.
+    await Bun.sleep(1_200)
+    // Two polls, past the trigger debounce, with the first still fetching.
+    await view.evaluate(`(document.dispatchEvent(new Event('visibilitychange')), true)`)
+    await Bun.sleep(1_200)
+    await view.evaluate(`(window.dispatchEvent(new Event('pageshow')), true)`)
+
+    const appeared = await waitInPage(
+      view,
+      `document.querySelectorAll('[data-entry-id]').length >= ${before + 2} ? 1 : 0`,
+      15_000,
+    )
+    expect(appeared).toBe(true)
+    // The second poll's answer lands a fetch later; the page must not double.
+    await Bun.sleep(3_500)
+
+    const after = (await view.evaluate(`
+      (() => {
+        const ids = [...document.querySelectorAll('[data-entry-id]')].map((el) => el.getAttribute('data-entry-id'))
+        return { count: ids.length, unique: new Set(ids).size }
+      })()
+    `)) as { count: number; unique: number }
+    expect(after.count).toBe(before + 2)
+    expect(after.unique).toBe(after.count)
+  } finally {
+    await view.close()
+  }
+}, 120_000)
 
 it('coming back to the tab refreshes it at once, appending oldest-first arrivals', async () => {
   // A hidden tab does not poll (nobody can see it, and phones should not keep

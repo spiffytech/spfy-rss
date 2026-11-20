@@ -120,6 +120,19 @@ export const describeWriteFailure = (
 /** The RPC boundary takes JSON: hand it plain data, never a store proxy. */
 const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
+/**
+ * Append the rows a window does not already hold, and answer how many landed.
+ *
+ * The id set is the last line of defence, not the first: a page can be staged
+ * for a window that has moved on since it was fetched. A duplicated id renders
+ * two cards, both get read, and `j` circles — the id resolves to the first card
+ * both times.
+ */
+const appendMissing = (rows: EntrySummary[], incoming: EntrySummary[]): number => {
+  rows.push(...incoming)
+  return incoming.length
+}
+
 export const createReader = (filter: () => EntriesFilter) => {
   const [session, setSession] = createStore<ReaderSession>({
     userHasScrolled: false,
@@ -155,8 +168,18 @@ export const createReader = (filter: () => EntriesFilter) => {
    * outside the derive; the derive only consumes what is already here and so
    * stays synchronous after the first page.
    */
-  let prefetched: { entries: EntrySummary[]; nextCursor: ViewCursor | null; from: string } | null =
-    null
+  let prefetched: {
+    entries: EntrySummary[]
+    nextCursor: ViewCursor | null
+    from: string
+    /**
+     * How many rows the window held when this page was fetched. The page only
+     * continues from *that* window: if the list has grown since, appending it
+     * repeats rows the reader already has (two polls asking the same tail
+     * question is how a page got appended twice).
+     */
+    forCount: number
+  } | null = null
   /**
    * A page staged for a window the server says has ended (`nextCursor` null).
    *
@@ -166,14 +189,45 @@ export const createReader = (filter: () => EntriesFilter) => {
    */
   let tailAppend: ViewCursor | null = null
   let prefetching = false
+  /**
+   * A tail fetch is on the wire.
+   *
+   * The idle poll is not the only caller — a timer tick, a return-to-tab
+   * trigger and a write-settling deferred poll can each arrive while another
+   * poll is still fetching. Without this, two polls ask the same tail question
+   * and both answers get appended.
+   */
+  let tailFetching = false
   let prefetchToken = 0
   const cursorKey = (cursor: ViewCursor | null): string => (cursor ? JSON.stringify(cursor) : '')
   /** A reset (new view, re-read from the top) must not consume or block on an old page. */
   const resetPrefetch = (): void => {
     prefetchToken++
     prefetching = false
+    tailFetching = false
     prefetched = null
     tailAppend = null
+  }
+
+  /**
+   * A view read still on the wire, for the UI.
+   *
+   * Search is what needs it: a broad FTS match over a large feed takes seconds,
+   * and an empty list in that time reads as "no matches". The counter, not a
+   * boolean, because a reset and a paging fetch can overlap; `searching` narrows
+   * it to a search, so switching feeds does not flash a search spinner.
+   */
+  let fetchesInFlight = 0
+  const [fetching, setFetching] = createSignal(false)
+  const trackFetch = async <T>(work: () => Promise<T>): Promise<T> => {
+    fetchesInFlight++
+    setFetching(true)
+    try {
+      return await work()
+    } finally {
+      fetchesInFlight--
+      if (fetchesInFlight === 0) setFetching(false)
+    }
   }
 
   /**
@@ -226,7 +280,7 @@ export const createReader = (filter: () => EntriesFilter) => {
         // the plain variables above are untracked, so take the snapshot here.
         let tail = tailAppend === null ? null : wire(tailAppend)
         if (count === 0) {
-          const first = await api.viewEntries(wire(filter()), null)
+          const first = await trackFetch(() => api.viewEntries(wire(filter()), null))
           draft.entries = snapshot(first.entries)
           draft.nextCursor = first.nextCursor
         } else {
@@ -234,23 +288,31 @@ export const createReader = (filter: () => EntriesFilter) => {
             // Continue from the server's cursor, or — once it has run out — from
             // the staged tail page an idle poll fetched for precisely that spot.
             const at = cursor ?? tail
-            const ahead = prefetched && prefetched.from === cursorKey(at) ? prefetched : null
+            const staged = prefetched
+            const ahead = staged && staged.from === cursorKey(at) ? staged : null
+            if (!ahead && staged) {
+              // Fetched for a window this one is no longer: the page is already
+              // on screen (another poll's append landed first) or no longer
+              // continues from here. Drop it — left staged, it would both be
+              // applied again and block every later poll behind `prefetched`.
+              prefetched = null
+              tailAppend = null
+              tail = null
+            }
             if (ahead) {
               prefetched = null
               tail = null
               tailAppend = null
-              rows.push(...snapshot(ahead.entries))
+              count += appendMissing(rows, snapshot(ahead.entries))
               draft.nextCursor = ahead.nextCursor
               cursor = wire(ahead.nextCursor)
-              count += ahead.entries.length
               continue
             }
             if (!cursor) break
-            const next = await api.viewEntries(wire(filter()), wire(cursor))
-            rows.push(...snapshot(next.entries))
+            const next = await trackFetch(() => api.viewEntries(wire(filter()), wire(cursor)))
+            count += appendMissing(rows, snapshot(next.entries))
             draft.nextCursor = next.nextCursor
             cursor = wire(next.nextCursor)
-            count += next.entries.length
           }
         }
       } catch (error) {
@@ -293,6 +355,9 @@ export const createReader = (filter: () => EntriesFilter) => {
   }, null)
 
   const entries = (): EntrySummary[] => page.entries
+
+  /** A read for the current search is on the wire. */
+  const searching = (): boolean => Boolean(filter().search) && fetching()
 
   // ---- derived ----
 
@@ -656,8 +721,11 @@ export const createReader = (filter: () => EntriesFilter) => {
     // Already fetched or fetching: nothing to ask for.
     if (prefetching || prefetched) return
     const token = prefetchToken
+    // The window this page continues from, before the await: a page fetched
+    // for the rows on screen now must not be applied to a window that grew.
+    const fromCount = page.entries.length
     prefetching = true
-    void api.viewEntries(wire(filter()), wire(cursor)).then(
+    void trackFetch(() => api.viewEntries(wire(filter()), wire(cursor))).then(
       (next) => {
         if (token !== prefetchToken) return
         prefetching = false
@@ -665,6 +733,7 @@ export const createReader = (filter: () => EntriesFilter) => {
           entries: next.entries,
           nextCursor: next.nextCursor,
           from: cursorKey(cursor),
+          forCount: fromCount,
         }
         // Only now does the window grow, and the derive appends without waiting.
         setSession((draft) => {
@@ -955,16 +1024,29 @@ export const createReader = (filter: () => EntriesFilter) => {
     }
     const last = rows[rows.length - 1]!
     const from: ViewCursor = { publishedAt: last.publishedAt, id: last.id }
+    // The window this page continues from. Captured before the await, so an
+    // append that lands first cannot make this answer look like more arrivals.
+    const fromCount = rows.length
     const token = prefetchToken
+    tailFetching = true
     let next
     try {
       next = await api.viewEntries(wire(filter()), wire(from))
     } catch {
       // A poll that cannot read is not the reader's news; the next one retries.
       return
+    } finally {
+      // A reset already cleared it; only this fetch's own end may re-open the
+      // tail, or a reset's successor would find it held shut by a dead poll.
+      if (token === prefetchToken) tailFetching = false
     }
     if (token !== prefetchToken || next.entries.length === 0) return
-    prefetched = { entries: next.entries, nextCursor: next.nextCursor, from: cursorKey(from) }
+    prefetched = {
+      entries: next.entries,
+      nextCursor: next.nextCursor,
+      from: cursorKey(from),
+      forCount: fromCount,
+    }
     tailAppend = from
     setSession((draft) => {
       draft.wanted = Math.max(draft.wanted, rows.length + next.entries.length)
@@ -1034,6 +1116,7 @@ export const createReader = (filter: () => EntriesFilter) => {
     /** Identity of the current view. */
     viewKey,
     entries,
+    searching,
     counterFor,
     filter,
     page,

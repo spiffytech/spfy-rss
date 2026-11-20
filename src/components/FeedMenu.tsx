@@ -248,13 +248,23 @@ export const FeedMenu = () => {
                   only. "Clear search" lives with it and is equally hidden on
                   desktop, where the toolbar box itself is the way to clear. */}
           <div class="md:hidden p-2 flex flex-col gap-1 border-b border-line">
-            <input
-              type="search"
-              placeholder={searchScope() ? `Search in ${searchScope()}…` : 'Search all feeds…'}
-              class="w-full min-h-11 px-3 py-2 border border-line rounded-lg"
-              value={search.text()}
-              onInput={(event) => search.onSearchInput(event.currentTarget.value)}
-            />
+            <div class="relative">
+              <input
+                type="search"
+                placeholder={searchScope() ? `Search in ${searchScope()}…` : 'Search all feeds…'}
+                class="w-full min-h-11 px-3 py-2 pr-9 border border-line rounded-lg"
+                value={search.text()}
+                onInput={(event) => search.onSearchInput(event.currentTarget.value)}
+              />
+              <Show when={r.searching()}>
+                <span
+                  data-testid="search-pending-mobile"
+                  role="status"
+                  aria-label="Searching"
+                  class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin rounded-full border-2 border-line border-t-accent"
+                />
+              </Show>
+            </div>
             <Show when={searchActive()}>
               <button type="button" class="menu-row" onClick={onClearSearch}>
                 Clear search
@@ -291,10 +301,10 @@ export const FeedMenu = () => {
           </div>
 
           {/* Every setting in one group, each reading as name: value, laid out
-                  in the same two-up grid as the commands below. Sort and
-                  read-items are omitted while a search is active: search is
-                  always newest-first across both read buckets, so those rows
-                  would contradict the list. */}
+                  in the same two-up grid as the commands below. Sort, auto-read
+                  and read-items are omitted while a search is active: search is
+                  always newest-first across both read buckets and never
+                  auto-reads on scroll, so those rows would contradict the list. */}
           <div class="p-2 grid grid-cols-2 gap-1 border-b border-line">
             <button type="button" class="menu-row" onClick={onViewMode}>
               View: {viewMode()}
@@ -304,7 +314,10 @@ export const FeedMenu = () => {
                 Sort: {r.sortOrder() === 'oldest' ? 'oldest first' : 'newest first'}
               </button>
             </Show>
-            <Show when={isFeedView()}>
+            {/* Auto-read is ignored during a search (search results never mark
+                read on scroll), so the row would claim a setting that is not
+                in effect. */}
+            <Show when={isFeedView() && !searchActive()}>
               <button
                 type="button"
                 class={['menu-row', { [TOGGLE_ON]: !autoReadOff() }]}

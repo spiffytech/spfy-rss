@@ -28,9 +28,18 @@ export const EntryList = () => {
     <div data-testid="entry-list" class="flex flex-col gap-y-1 px-2 md:px-0 pb-[100dvh]">
       <Show when={r.entries().length === 0}>
         <div class="text-gray-500 text-sm px-2 py-4">
-          <p>{scopedSearch() ? `No matches in ${r.searchScope()}.` : 'No entries.'}</p>
+          <Show
+            when={r.searching()}
+            fallback={<p>{scopedSearch() ? `No matches in ${r.searchScope()}.` : 'No entries.'}</p>}
+          >
+            {/* An empty list while the query is still on the wire is not "no
+                matches" — say which one it is. */}
+            <p data-testid="search-pending-empty" role="status">
+              Searching…
+            </p>
+          </Show>
           {/* The dead end is where the scope becomes visible; offer the way out. */}
-          <Show when={scopedSearch()}>
+          <Show when={scopedSearch() && !r.searching()}>
             <button
               type="button"
               data-testid="search-all-feeds-empty"

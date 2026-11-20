@@ -85,14 +85,26 @@ export const TopToolbar = (props: { onToggleSidebar: () => void; reading: boolea
         </button>
       </Show>
 
-      <input
-        id="reader-search"
-        type="search"
-        placeholder={scope() ? `Search in ${scope()}…` : 'Search all feeds…'}
-        class="hidden md:block flex-1 max-w-sm min-w-[100px] min-h-11 px-3 py-2 border border-line rounded-lg"
-        value={search.text()}
-        onInput={(event) => search.onSearchInput(event.currentTarget.value)}
-      />
+      <div class="hidden md:block relative flex-1 max-w-sm min-w-[100px]">
+        <input
+          id="reader-search"
+          type="search"
+          placeholder={scope() ? `Search in ${scope()}…` : 'Search all feeds…'}
+          class="w-full min-h-11 px-3 py-2 pr-9 border border-line rounded-lg"
+          value={search.text()}
+          onInput={(event) => search.onSearchInput(event.currentTarget.value)}
+        />
+        {/* A broad FTS match can take seconds. Without this the list sits empty
+            and the query looks like it found nothing. */}
+        <Show when={r.searching()}>
+          <span
+            data-testid="search-pending"
+            role="status"
+            aria-label="Searching"
+            class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin rounded-full border-2 border-line border-t-accent"
+          />
+        </Show>
+      </div>
     </header>
   )
 }

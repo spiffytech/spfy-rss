@@ -70,15 +70,21 @@ function visibilityConditions(
 
   if (isSearch) {
     const q = translateSearch(filter.search!, { typeAhead: true })
+    // Set membership, not a correlated probe: `rowid IN (subquery)` makes SQLite
+    // evaluate the MATCH once and test each row against that set. The correlated
+    // `EXISTS (... rowid = entries.rowid AND MATCH ...)` form ran the FTS query
+    // once per entry row — hundreds of ms per search on a large library.
+    //
     // MATCH's left operand must be the FTS5 table's name (its hidden column) —
     // an alias like `f MATCH` parses as a plain column reference and fails.
     if (q.kind === 'terms') {
       where.push(
-        sql`EXISTS (SELECT 1 FROM entries_fts WHERE entries_fts.rowid = entries.rowid AND entries_fts MATCH ${q.match})`,
+        sql`entries.rowid IN (SELECT entries_fts.rowid FROM entries_fts WHERE entries_fts MATCH ${q.match})`,
       )
     } else if (q.kind === 'exclusions') {
+      // FTS rowids are never null, so NOT IN and NOT EXISTS agree here.
       where.push(
-        sql`NOT EXISTS (SELECT 1 FROM entries_fts WHERE entries_fts.rowid = entries.rowid AND entries_fts MATCH ${q.match})`,
+        sql`entries.rowid NOT IN (SELECT entries_fts.rowid FROM entries_fts WHERE entries_fts MATCH ${q.match})`,
       )
     }
   }

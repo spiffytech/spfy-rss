@@ -218,7 +218,8 @@ export const createReader = (filter: () => EntriesFilter) => {
    * it to a search, so switching feeds does not flash a search spinner.
    */
   let fetchesInFlight = 0
-  const [fetching, setFetching] = createSignal(false)
+  // Written from inside the page projection while a fetch is in flight.
+  const [fetching, setFetching] = createSignal(false, { ownedWrite: true })
   const trackFetch = async <T>(work: () => Promise<T>): Promise<T> => {
     fetchesInFlight++
     setFetching(true)
@@ -1014,7 +1015,7 @@ export const createReader = (filter: () => EntriesFilter) => {
     if (filter().search || sortOrder() !== 'oldest') return
     if (!hasView(filter()) || page.viewKey !== viewKey()) return
     // A fetch already owns the window; the next poll can advise.
-    if (prefetching || prefetched) return
+    if (prefetching || prefetched || tailFetching) return
     if (page.nextCursor) return
     const rows = page.entries
     if (rows.length === 0) {

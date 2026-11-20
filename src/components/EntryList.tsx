@@ -1,4 +1,4 @@
-import { For, Show, onSettled } from 'solid-js'
+import { For, Show } from 'solid-js'
 import { useSearchParams } from '@solidjs/router'
 
 import { EntryItem } from './EntryItem'
@@ -56,16 +56,14 @@ export const EntryList = () => {
         id="entry-sentinel"
         class="h-1 w-full"
         ref={(element) => {
-          // Observe after mount, not in the ref: a ref runs before the element is
-          // in the document, so looking up the scroll root there finds nothing
-          // and the sentinel never intersects.
-          //
-          // The cleanup belongs to the ref, not to `onSettled`: a ref callback has
-          // no owner, and returning a cleanup from `onSettled` there throws
-          // SETTLED_CLEANUP_UNOWNED — which halts the reactive system in dev.
+          // Observe after the element is in the document: a ref runs before it
+          // is attached, so looking up the scroll root here finds nothing and
+          // the sentinel never intersects. A microtask is the smallest way to
+          // get past the attach; `onSettled` would create an effect inside the
+          // ref, which Solid 2.0.x rejects.
           let stop: (() => void) | undefined
           let cancelled = false
-          onSettled(() => {
+          queueMicrotask(() => {
             if (!cancelled) stop = observeSentinel(element, onSentinel)
           })
           return () => {

@@ -115,14 +115,20 @@ export const ReaderPage = () => {
   // you opened a different view, or you asked for a refresh (`listGen`). Keyed on
   // those, not on a separate counter — the events are the state.
   //
-  // Seeded with the current values because Solid runs the apply once on creation:
+  // The first apply only seeds the baseline: Solid runs it once on creation, and
   // a mount must not reset, or it overwrites the position the browser (or
-  // ./scroll-memory) just restored.
-  let lastViewKey = r.viewKey()
-  let lastGen = r.session.listGen
+  // ./scroll-memory) just restored. Reading the values in the component body to
+  // seed them would be an untracked read, so the seed happens in the effect.
+  let lastViewKey: string | undefined
+  let lastGen: number | undefined
   createEffect(
     () => [r.viewKey(), r.session.listGen] as const,
     ([key, gen]) => {
+      if (lastViewKey === undefined) {
+        lastViewKey = key
+        lastGen = gen
+        return
+      }
       if (key === lastViewKey && gen === lastGen) return
       lastViewKey = key
       lastGen = gen

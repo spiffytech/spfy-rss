@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js'
+import { For, Show, createEffect } from 'solid-js'
 import { useSearchParams } from '@solidjs/router'
 
 import { EntryItem } from './EntryItem'
@@ -13,16 +13,22 @@ import { useReader } from '../lib/reader-context'
  */
 export const EntryList = () => {
   const r = useReader()
-  const { checkTail, loadMore } = r
+  const { loadMore, wantNextPage } = r
   const pageHasMore = () => r.page.nextCursor !== null
   const [, setSearchParams] = useSearchParams()
   /** A search with no matches inside a feed/folder/section. */
   const scopedSearch = () => Boolean(r.filter().search) && r.searchScope() !== null
   const onSearchAll = () =>
     setSearchParams({ feed: undefined, category: undefined, starred: undefined }, { replace: true })
-  // A fetch can be in flight when the sentinel reports again; the store guards
-  // both paths with `loadingMore`.
-  const onSentinel = (): void | Promise<void> => (pageHasMore() ? loadMore() : checkTail())
+  // The end of the list is a level, not an event: the sentinel says whether it
+  // is in view, and this asks for the next page whenever that holds and a page
+  // can actually be fetched. A report that lands mid-fetch is retried, not lost.
+  createEffect(
+    () => r.session.nextPageWanted && pageHasMore() && !r.nextPageLoading(),
+    (go) => {
+      if (go) loadMore()
+    },
+  )
 
   return (
     <div data-testid="entry-list" class="flex flex-col gap-y-1 px-2 md:px-0 pb-[100dvh]">
@@ -64,7 +70,7 @@ export const EntryList = () => {
           let stop: (() => void) | undefined
           let cancelled = false
           queueMicrotask(() => {
-            if (!cancelled) stop = observeSentinel(element, onSentinel)
+            if (!cancelled) stop = observeSentinel(element, wantNextPage)
           })
           return () => {
             cancelled = true

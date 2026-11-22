@@ -28,6 +28,7 @@ import {
 } from 'solid-js'
 
 import * as api from '../server/actions'
+
 import { READ_LINE_FRACTION, clampNavIndex, shouldAutoRead } from '../shared/reading'
 import { filterIdentity, hasView, searchScopeLabel, type EntriesFilter } from '../shared/filter'
 import type { CategoryId, EntryId, FeedId } from '../shared/ids'
@@ -67,7 +68,16 @@ type ListState = {
 
 export type ReaderSession = {
   userHasScrolled: boolean
-  atListEnd: boolean
+  /**
+   * The end of the list is in view and the page that would continue it has not
+   * been asked for yet.
+   *
+   * A demand, not an observation: the sentinel sets it whenever the end comes
+   * into view, and it survives an attempt that could not start (no cursor yet, a
+   * fetch already in flight). Without that, one report landing at the wrong
+   * moment left the list at its first page until the reader scrolled.
+   */
+  nextPageWanted: boolean
   /** Rows you explicitly un-read this session: the scroll pass must not re-read them. */
   keepUnreadIds: EntryId[]
   expandedIds: EntryId[]
@@ -136,7 +146,7 @@ const appendMissing = (rows: EntrySummary[], incoming: EntrySummary[]): number =
 export const createReader = (filter: () => EntriesFilter) => {
   const [session, setSession] = createStore<ReaderSession>({
     userHasScrolled: false,
-    atListEnd: false,
+    nextPageWanted: false,
     keepUnreadIds: [],
     expandedIds: [],
     viewModeOverride: null,
@@ -188,7 +198,14 @@ export const createReader = (filter: () => EntriesFilter) => {
    * the derive, cleared with the prefetch it belongs to.
    */
   let tailAppend: ViewCursor | null = null
-  let prefetching = false
+  /**
+   * A page fetch is on the wire.
+   *
+   * Reactive on purpose: the end-of-list demand waits on it, so an attempt made
+   * while a fetch was in flight is retried when the fetch settles. An effect
+   * cannot depend on a plain variable.
+   */
+  const [prefetching, setPrefetching] = createSignal(false, { ownedWrite: true })
   /**
    * A tail fetch is on the wire.
    *
@@ -203,7 +220,7 @@ export const createReader = (filter: () => EntriesFilter) => {
   /** A reset (new view, re-read from the top) must not consume or block on an old page. */
   const resetPrefetch = (): void => {
     prefetchToken++
-    prefetching = false
+    setPrefetching(false)
     tailFetching = false
     prefetched = null
     tailAppend = null
@@ -719,17 +736,23 @@ export const createReader = (filter: () => EntriesFilter) => {
     if (!cursor) return
     // A page fetched for a tail that has since changed is useless.
     if (prefetched && prefetched.from !== cursorKey(cursor)) prefetched = null
-    // Already fetched or fetching: nothing to ask for.
-    if (prefetching || prefetched) return
+    // Already fetched or fetching: nothing to ask for. The demand survives, so
+    // this page is retried when the fetch settles.
+    if (prefetching() || prefetched) return
     const token = prefetchToken
     // The window this page continues from, before the await: a page fetched
     // for the rows on screen now must not be applied to a window that grew.
     const fromCount = page.entries.length
-    prefetching = true
+    setPrefetching(true)
+    // This attempt owns the demand. Cleared only past the guards above, so an
+    // attempt that could not start leaves it for the next state change.
+    setSession((draft) => {
+      draft.nextPageWanted = false
+    })
     void trackFetch(() => api.viewEntries(wire(filter()), wire(cursor))).then(
       (next) => {
         if (token !== prefetchToken) return
-        prefetching = false
+        setPrefetching(false)
         prefetched = {
           entries: next.entries,
           nextCursor: next.nextCursor,
@@ -743,14 +766,27 @@ export const createReader = (filter: () => EntriesFilter) => {
         refresh(page)
       },
       () => {
-        if (token === prefetchToken) prefetching = false
+        if (token === prefetchToken) setPrefetching(false)
       },
     )
   }
 
-  const checkTail = (): void => {
-    if (session.atListEnd) loadMore()
+  /**
+   * The list's end came into view (true) or left it (false).
+   *
+   * The demand is consumed by the attempt that starts a fetch and left in place
+   * by one that cannot, so the list's effect retries it the moment a page is
+   * possible instead of waiting for another scroll.
+   */
+  const wantNextPage = (want: boolean): void => {
+    if (session.nextPageWanted === want) return
+    setSession((draft) => {
+      draft.nextPageWanted = want
+    })
   }
+
+  /** A page for the end of the list is on the wire. */
+  const nextPageLoading = (): boolean => prefetching()
 
   /**
    * Is this entry in the window? If not, ask for the next page.
@@ -793,7 +829,7 @@ export const createReader = (filter: () => EntriesFilter) => {
       if (draft.expandedIds.length > 0) draft.expandedIds = []
       draft.viewModeOverride = null
       draft.wanted = PAGE_SIZE
-      draft.atListEnd = false
+      draft.nextPageWanted = false
       draft.serverReadStatus = {}
       draft.serverStarred = {}
       draft.navStarted = false
@@ -1015,7 +1051,7 @@ export const createReader = (filter: () => EntriesFilter) => {
     if (filter().search || sortOrder() !== 'oldest') return
     if (!hasView(filter()) || page.viewKey !== viewKey()) return
     // A fetch already owns the window; the next poll can advise.
-    if (prefetching || prefetched || tailFetching) return
+    if (prefetching() || prefetched || tailFetching) return
     if (page.nextCursor) return
     const rows = page.entries
     if (rows.length === 0) {
@@ -1147,7 +1183,8 @@ export const createReader = (filter: () => EntriesFilter) => {
     markUnread,
     toggleStar,
     loadMore,
-    checkTail,
+    wantNextPage,
+    nextPageLoading,
     ensureEntry,
     refreshPanel,
     reloadList,

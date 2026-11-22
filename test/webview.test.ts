@@ -1514,7 +1514,10 @@ it('restores an anchor that sits beyond the first window', async () => {
         return el.scrollTop
       })()
     `)
-    await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 110'))
+    const paged = (await view.evaluate(
+      until('return document.querySelectorAll("[data-entry-id]").length >= 110 ? 1 : 0', 5000),
+    )) as number
+    expect(paged).toBe(1)
     const anchorId = (await view.evaluate(`
       (() => {
         const el = document.querySelector('[data-testid="entry-scroll"]')

@@ -56,8 +56,8 @@ export const markScrolledPastRead = (r: Reader): void => {
 }
 
 /**
- * The one scroll listener for the reading pane: it arms the pass, records
- * end-of-list (which gates the idle-time tail recheck) and asks for a pass.
+ * The one scroll listener for the reading pane: it records that the reader has
+ * scrolled, asks for a pass, and reports when the list's end has been reached.
  * Capture on the document, because a scroll event does not bubble.
  *
  * Returns the cleanup.
@@ -69,13 +69,19 @@ export const watchScroll = (r: Reader): (() => void) => {
     // A scroll landing at scrollTop 0 is our own programmatic reset when a fresh
     // list replaces the old one — not user intent. Without this, opening a feed
     // arms the auto-read pass and marks its first entry read.
-    const scrolled = container.scrollTop !== 0
-    const atEnd = container.scrollTop + container.clientHeight >= container.scrollHeight - 200
+    if (container.scrollTop === 0) return
     r.setSession((draft) => {
-      if (scrolled) draft.userHasScrolled = true
-      draft.atListEnd = atEnd
+      draft.userHasScrolled = true
     })
-    if (scrolled) markScrolledPastRead(r)
+    // The other end-of-list sensor, and the one that survives a jump: an
+    // IntersectionObserver only reports a *change*, so a programmatic or very
+    // fast scroll can skip the sentinel's band entirely and never be seen. This
+    // only ever sets the demand — the observer is the one that clears it, since
+    // it can tell "not reached yet" from "scrolled past".
+    if (container.scrollTop + container.clientHeight >= container.scrollHeight - 200) {
+      r.wantNextPage(true)
+    }
+    markScrolledPastRead(r)
   }
   document.addEventListener('scroll', onScroll, { capture: true, passive: true })
   return () => document.removeEventListener('scroll', onScroll, { capture: true })
@@ -94,17 +100,26 @@ export const trackCard = (node: HTMLElement, entryId: EntryId): (() => void) => 
 }
 
 /**
- * Scroll sentinel for windowed views: fires on every intersection including the
- * initial mount report, so an under-filled viewport immediately pulls the next
- * window. The caller guards with `nextCursor && !loadingMore`.
+ * Scroll sentinel for windowed views: reports whether the end of the list is in
+ * view, including on mount, so an under-filled viewport is noticed at once.
+ *
+ * A level, not an edge. The caller keeps the last report and asks for a page
+ * whenever one is possible, so a report that lands while a fetch is in flight —
+ * or before the first page has a cursor — is retried instead of lost.
  */
 export const observeSentinel = (
   node: HTMLElement,
-  fire: () => void | Promise<void>,
+  onChange: (nearEnd: boolean) => void,
 ): (() => void) => {
   const sentinel = new IntersectionObserver(
     (batch) => {
-      for (const item of batch) if (item.isIntersecting) void fire()
+      for (const item of batch) {
+        // Scrolled past counts as "here". The list pads its bottom by a viewport
+        // so the last card can reach the top, which leaves the sentinel above
+        // the root at the very bottom — out of view, still at the end.
+        const passed = item.rootBounds !== null && item.boundingClientRect.top < item.rootBounds.top
+        onChange(item.isIntersecting || passed)
+      }
     },
     { root: scrollContainer(), rootMargin: '0px 0px 2000px 0px', threshold: 0 },
   )

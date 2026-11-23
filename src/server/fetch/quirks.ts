@@ -125,13 +125,15 @@ const NAMED_ENTITIES: Record<string, string> = {
 
 /** HTML entity unescape (named + decimal + hex), sufficient for the repair. */
 export function htmlUnescape(value: string): string {
-  return value.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/g, (whole, body: string) => {
+  return value.replace(/&(#(?:x|X)?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/g, (whole, body: string) => {
     if (body.startsWith('#')) {
       const code =
         body[1] === 'x' || body[1] === 'X'
           ? parseInt(body.slice(2), 16)
           : parseInt(body.slice(1), 10)
-      return Number.isFinite(code) ? String.fromCodePoint(code) : whole
+      const valid =
+        Number.isFinite(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+      return valid ? String.fromCodePoint(code) : whole
     }
     const named = NAMED_ENTITIES[body]
     return named === undefined ? whole : named

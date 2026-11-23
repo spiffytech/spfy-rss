@@ -40,8 +40,13 @@ const BASE = `http://localhost:${PORT}`
 const HOSTILE_HTML = [
   '<p onclick="alert(1)">hello</p>',
   '<script>alert(2)</script>',
-  '<iframe src="https://www.youtube.com/watch?v=dQw4w9WgXcQ"></iframe>',
+  '<iframe title="Feed video" src="https://www.youtube.com/watch?v=dQw4w9WgXcQ&start=42"></iframe>',
   '<a href="/relative">rel</a>',
+  '<a id="empty-link" href="">empty</a>',
+  '<video id="video" src="/movie.mp4" poster="/poster.jpg" controls width="640" height="360"></video>',
+  '<audio id="audio" src="/audio.mp3" controls></audio>',
+  '<picture><source id="srcset" srcset="/small.png 1x, https://cdn.example/large.png 2x, javascript:alert(4) 3x"></picture>',
+  '<blockquote id="quote" cite="/source"><p>Quote</p></blockquote>',
   '<img src="javascript:alert(3)">',
   // xkcd's shape: the image title is the joke (Miniflux's add_image_title).
   '<img src="https://imgs.xkcd.com/comics/standards.png" title="Alt text: the comic joke">',
@@ -425,6 +430,8 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
           imgLoading: content?.querySelector('img')?.getAttribute('loading') ?? null,
           hasLiteYoutube: !!content && !!content.querySelector('lite-youtube'),
           liteVideoId: content && content.querySelector('lite-youtube') ? content.querySelector('lite-youtube').getAttribute('videoid') : null,
+          liteParams: content?.querySelector('lite-youtube')?.getAttribute('params') ?? null,
+          liteTitle: content?.querySelector('lite-youtube')?.getAttribute('title') ?? null,
           // The element existing is not enough: the lite-youtube-embed module must
           // have been imported, or the custom element never upgrades and nothing
           // renders. It builds light DOM (a play button), not a shadow root.
@@ -453,6 +460,15 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
           titleImg: !!document.querySelector('.msubject img'),
           titleXss: !!window.__titleXss,
           linkHref: link ? link.getAttribute('href') : null,
+          linkRel: link ? link.getAttribute('rel') : null,
+          linkTarget: link ? link.getAttribute('target') : null,
+          emptyLinkHref: content?.querySelector('#empty-link')?.getAttribute('href') ?? null,
+          videoSrc: content?.querySelector('video')?.getAttribute('src') ?? null,
+          videoPoster: content?.querySelector('video')?.getAttribute('poster') ?? null,
+          videoControls: content?.querySelector('video')?.hasAttribute('controls') ?? false,
+          audioSrc: content?.querySelector('audio')?.getAttribute('src') ?? null,
+          sourceSrcset: content?.querySelector('source')?.getAttribute('srcset') ?? null,
+          quoteCite: content?.querySelector('blockquote')?.getAttribute('cite') ?? null,
           warnEmoji: /\\u26A0\\uFE0F/.test(document.body.textContent ?? ''),
           warnBare: /\\u26A0(?!\\uFE0F)/.test(document.body.textContent ?? ''),
         }
@@ -482,6 +498,8 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
       imgLoading: string | null
       hasLiteYoutube: boolean
       liteVideoId: string | null
+      liteParams: string | null
+      liteTitle: string | null
       liteDefined: boolean
       liteUpgraded: boolean
       liteStyled: boolean
@@ -491,6 +509,15 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
       titleImg: boolean
       titleXss: boolean
       linkHref: string | null
+      linkRel: string | null
+      linkTarget: string | null
+      emptyLinkHref: string | null
+      videoSrc: string | null
+      videoPoster: string | null
+      videoControls: boolean
+      audioSrc: string | null
+      sourceSrcset: string | null
+      quoteCite: string | null
       warnEmoji: boolean
       warnBare: boolean
     }
@@ -562,6 +589,8 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
     expect(report.imgLoading).toBe('lazy') // applyEmbedHints: the old lazyHtml pass
     expect(report.hasLiteYoutube).toBe(true) // YouTube iframe → custom element
     expect(report.liteVideoId).toBe('dQw4w9WgXcQ')
+    expect(report.liteParams).toBe('start=42')
+    expect(report.liteTitle).toBe('Feed video')
     expect(report.liteDefined).toBe(true) // lite-youtube-embed imported (defines the element)
     expect(report.liteUpgraded).toBe(true) // …so the preview actually rendered
     expect(report.liteStyled).toBe(true) // …and its stylesheet loaded (poster visible)
@@ -572,6 +601,17 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
     expect(report.titleImg).toBe(false)
     expect(report.titleXss).toBe(false)
     expect(report.linkHref).toBe('https://example.com/relative') // relative → absolute against feed base
+    expect(report.linkRel).toBe('noopener noreferrer')
+    expect(report.linkTarget).toBe('_blank')
+    expect(report.emptyLinkHref).toBe(null)
+    expect(report.videoSrc).toBe('https://example.com/movie.mp4')
+    expect(report.videoPoster).toBe('https://example.com/poster.jpg')
+    expect(report.videoControls).toBe(true)
+    expect(report.audioSrc).toBe('https://example.com/audio.mp3')
+    expect(report.sourceSrcset).toBe(
+      'https://example.com/small.png 1x, https://cdn.example/large.png 2x',
+    )
+    expect(report.quoteCite).toBe('https://example.com/source')
     // fetch-error glyph: yellow ⚠️ (emoji presentation), never a bare/text ⚠ (renders red).
     expect(report.warnEmoji).toBe(true)
     expect(report.warnBare).toBe(false)

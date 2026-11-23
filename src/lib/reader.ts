@@ -130,19 +130,6 @@ export const describeWriteFailure = (
 /** The RPC boundary takes JSON: hand it plain data, never a store proxy. */
 const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
-/**
- * Append the rows a window does not already hold, and answer how many landed.
- *
- * The id set is the last line of defence, not the first: a page can be staged
- * for a window that has moved on since it was fetched. A duplicated id renders
- * two cards, both get read, and `j` circles — the id resolves to the first card
- * both times.
- */
-const appendMissing = (rows: EntrySummary[], incoming: EntrySummary[]): number => {
-  rows.push(...incoming)
-  return incoming.length
-}
-
 export const createReader = (filter: () => EntriesFilter) => {
   const [session, setSession] = createStore<ReaderSession>({
     userHasScrolled: false,
@@ -182,13 +169,6 @@ export const createReader = (filter: () => EntriesFilter) => {
     entries: EntrySummary[]
     nextCursor: ViewCursor | null
     from: string
-    /**
-     * How many rows the window held when this page was fetched. The page only
-     * continues from *that* window: if the list has grown since, appending it
-     * repeats rows the reader already has (two polls asking the same tail
-     * question is how a page got appended twice).
-     */
-    forCount: number
   } | null = null
   /**
    * A page staged for a window the server says has ended (`nextCursor` null).
@@ -321,14 +301,16 @@ export const createReader = (filter: () => EntriesFilter) => {
               prefetched = null
               tail = null
               tailAppend = null
-              count += appendMissing(rows, snapshot(ahead.entries))
+              rows.push(...snapshot(ahead.entries))
+              count += ahead.entries.length
               draft.nextCursor = ahead.nextCursor
               cursor = wire(ahead.nextCursor)
               continue
             }
             if (!cursor) break
             const next = await trackFetch(() => api.viewEntries(wire(filter()), wire(cursor)))
-            count += appendMissing(rows, snapshot(next.entries))
+            rows.push(...snapshot(next.entries))
+            count += next.entries.length
             draft.nextCursor = next.nextCursor
             cursor = wire(next.nextCursor)
           }
@@ -740,9 +722,6 @@ export const createReader = (filter: () => EntriesFilter) => {
     // this page is retried when the fetch settles.
     if (prefetching() || prefetched) return
     const token = prefetchToken
-    // The window this page continues from, before the await: a page fetched
-    // for the rows on screen now must not be applied to a window that grew.
-    const fromCount = page.entries.length
     setPrefetching(true)
     // This attempt owns the demand. Cleared only past the guards above, so an
     // attempt that could not start leaves it for the next state change.
@@ -757,7 +736,6 @@ export const createReader = (filter: () => EntriesFilter) => {
           entries: next.entries,
           nextCursor: next.nextCursor,
           from: cursorKey(cursor),
-          forCount: fromCount,
         }
         // Only now does the window grow, and the derive appends without waiting.
         setSession((draft) => {
@@ -1061,9 +1039,6 @@ export const createReader = (filter: () => EntriesFilter) => {
     }
     const last = rows[rows.length - 1]!
     const from: ViewCursor = { publishedAt: last.publishedAt, id: last.id }
-    // The window this page continues from. Captured before the await, so an
-    // append that lands first cannot make this answer look like more arrivals.
-    const fromCount = rows.length
     const token = prefetchToken
     tailFetching = true
     let next
@@ -1082,7 +1057,6 @@ export const createReader = (filter: () => EntriesFilter) => {
       entries: next.entries,
       nextCursor: next.nextCursor,
       from: cursorKey(from),
-      forCount: fromCount,
     }
     tailAppend = from
     setSession((draft) => {

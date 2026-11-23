@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 
 import {
+  allowedAttributesFor,
   GLOBAL_ATTRS,
   POLICY,
   safeUrlProtocol,
@@ -94,4 +95,148 @@ test('add_image_title keys off the entry URL domain, as Miniflux does', () => {
   expect(usesAddImageTitle('https://notxkcd.com/927/')).toBe(false)
   expect(usesAddImageTitle(null)).toBe(false)
   expect(usesAddImageTitle('not a url')).toBe(false)
+})
+
+test('safeUrlProtocol accepts only the intended absolute and fragment forms', () => {
+  for (const url of [
+    '',
+    '   ',
+    'https://example.com/',
+    '  HTTPS://EXAMPLE.COM/',
+    'http://example.com/',
+    'mailto:a@b.example',
+    '#section',
+    '  #section  ',
+  ]) {
+    expect(safeUrlProtocol(url)).toBe(true)
+  }
+  for (const url of [
+    '/relative',
+    '//cdn.example/x',
+    'tel:+15551212',
+    'ftp://example.com/x',
+    'https:example.com',
+    'javascript:alert(1)',
+    'data:text/html,<script>',
+  ]) {
+    expect(safeUrlProtocol(url)).toBe(false)
+  }
+})
+
+test('attribute lists add globals once, including for unknown elements', () => {
+  expect(GLOBAL_ATTRS).toEqual(['class', 'title', 'lang', 'dir', 'id'])
+  expect(allowedAttributesFor('p')).toEqual([...GLOBAL_ATTRS])
+  expect(allowedAttributesFor('not-allowed')).toEqual([...GLOBAL_ATTRS])
+  const lite = allowedAttributesFor('lite-youtube')
+  expect(lite).toEqual([...GLOBAL_ATTRS, 'videoid', 'playlabel', 'params', 'poster'])
+  expect(new Set(lite).size).toBe(lite.length) // `title` is already global
+})
+
+test('the HTML allow-list is an explicit, reviewed contract', () => {
+  // Deliberately a second copy: this table is the security boundary. Relaxing
+  // an element or attribute should require changing this test, not slip through.
+  expect(POLICY).toEqual({
+    p: { attrs: [] },
+    br: { attrs: [] },
+    hr: { attrs: [] },
+    div: { attrs: [] },
+    span: { attrs: [] },
+    blockquote: { attrs: ['cite'], urlAttrs: ['cite'] },
+    pre: { attrs: [] },
+    code: { attrs: [] },
+    kbd: { attrs: [] },
+    samp: { attrs: [] },
+    var: { attrs: [] },
+    strong: { attrs: [] },
+    b: { attrs: [] },
+    em: { attrs: [] },
+    i: { attrs: [] },
+    u: { attrs: [] },
+    s: { attrs: [] },
+    del: { attrs: [] },
+    ins: { attrs: [] },
+    mark: { attrs: [] },
+    small: { attrs: [] },
+    sub: { attrs: [] },
+    sup: { attrs: [] },
+    abbr: { attrs: [] },
+    cite: { attrs: [] },
+    q: { attrs: [] },
+    a: { attrs: ['href', 'rel', 'target'], urlAttrs: ['href'] },
+    ul: { attrs: [] },
+    ol: { attrs: ['start', 'reversed', 'type'] },
+    li: { attrs: ['value'] },
+    dl: { attrs: [] },
+    dt: { attrs: [] },
+    dd: { attrs: [] },
+    table: { attrs: ['summary'] },
+    caption: { attrs: [] },
+    colgroup: { attrs: ['span'] },
+    col: { attrs: ['span'] },
+    thead: { attrs: [] },
+    tbody: { attrs: [] },
+    tfoot: { attrs: [] },
+    tr: { attrs: [] },
+    th: { attrs: ['colspan', 'rowspan', 'scope', 'headers'] },
+    td: { attrs: ['colspan', 'rowspan', 'headers'] },
+    img: { attrs: ['src', 'alt', 'width', 'height', 'loading'], urlAttrs: ['src'] },
+    picture: { attrs: [] },
+    source: { attrs: ['srcset', 'media', 'type'], urlAttrs: ['srcset'] },
+    figure: { attrs: [] },
+    figcaption: { attrs: [] },
+    video: { attrs: ['src', 'controls', 'width', 'height', 'poster'], urlAttrs: ['src', 'poster'] },
+    audio: { attrs: ['src', 'controls'], urlAttrs: ['src'] },
+    details: { attrs: ['open'] },
+    summary: { attrs: [] },
+    h1: { attrs: [] },
+    h2: { attrs: [] },
+    h3: { attrs: [] },
+    h4: { attrs: [] },
+    h5: { attrs: [] },
+    h6: { attrs: [] },
+    'lite-youtube': {
+      attrs: ['videoid', 'title', 'playlabel', 'params', 'poster'],
+      urlAttrs: ['poster'],
+    },
+  })
+})
+
+test('both adapters keep custom elements and URI schemes tightly constrained', () => {
+  expect(toSanitizerConfig().allowCustomElements).toBe(false)
+
+  const purify = toDomPurifyConfig()
+  expect(purify.CUSTOM_ELEMENT_HANDLING.allowCustomizedBuiltInElements).toBe(false)
+  for (const attr of ['videoid', 'title', 'playlabel', 'params', 'poster']) {
+    expect(purify.CUSTOM_ELEMENT_HANDLING.attributeNameCheck.test(attr)).toBe(true)
+  }
+  for (const attr of ['src', 'href', 'onclick', '']) {
+    expect(purify.CUSTOM_ELEMENT_HANDLING.attributeNameCheck.test(attr)).toBe(false)
+  }
+
+  for (const url of [
+    'https://example.com/',
+    'http://example.com/',
+    'mailto:a@b.example',
+    'tel:+15551212',
+    '#section',
+    '//cdn.example/x',
+  ]) {
+    expect(purify.ALLOWED_URI_REGEXP.test(url)).toBe(true)
+  }
+  for (const url of ['/relative', 'javascript:alert(1)', 'data:text/html,x', 'ftp://x']) {
+    expect(purify.ALLOWED_URI_REGEXP.test(url)).toBe(false)
+  }
+})
+
+test('custom-element and URI regexes reject prefixes and suffixes too', () => {
+  const purify = toDomPurifyConfig()
+  for (const tag of ['lite-youtube-evil', 'evil-lite-youtube']) {
+    expect(purify.CUSTOM_ELEMENT_HANDLING.tagNameCheck.test(tag)).toBe(false)
+  }
+  for (const attr of ['videoid-extra', 'data-videoid']) {
+    expect(purify.CUSTOM_ELEMENT_HANDLING.attributeNameCheck.test(attr)).toBe(false)
+  }
+  for (const url of ['xhttps://example.com/', 'x#section']) {
+    expect(purify.ALLOWED_URI_REGEXP.test(url)).toBe(false)
+  }
 })

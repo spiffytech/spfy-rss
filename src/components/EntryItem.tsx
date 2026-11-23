@@ -4,6 +4,7 @@ import type { EntrySummary } from '../shared/types'
 import { READING_TIME_DISPLAY_MIN } from '../shared/prefs'
 import { timeAgo } from '../shared/util'
 import { trackCard } from '../lib/observers'
+import { safeUrlProtocol } from '../lib/display/policy'
 import { sinkEntryContent, transformEntryContent } from '../lib/display/render'
 import { useReader } from '../lib/reader-context'
 
@@ -26,6 +27,13 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
   const starred = () => props.entry.starred
   const isExpandedView = () => effectiveViewMode() === 'expanded'
   const showContent = () => isExpandedView() || r.session.expandedIds.includes(props.entry.id)
+
+  /**
+   * The entry's own link. Feed-supplied like the body, so it becomes a link only
+   * when it carries a scheme the display policy would keep: `javascript:` here
+   * is script that runs in this origin when the reader clicks it.
+   */
+  const link = () => (props.entry.url && safeUrlProtocol(props.entry.url) ? props.entry.url : null)
 
   const [mounted, setMounted] = createSignal(false)
   const [contentEl, setContentEl] = createSignal<HTMLDivElement>()
@@ -174,7 +182,7 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
       <div class="msgButtons flex items-center gap-x-1 md:gap-x-2 text-xs">
         <a
           class="mtime text-gray-500 hover:text-gray-700 px-1.5 min-h-11 md:min-h-9 flex items-center"
-          href={props.entry.url ?? undefined}
+          href={link() ?? undefined}
           target="_blank"
           rel="noreferrer"
           title={new Date(props.entry.publishedAt).toISOString()}
@@ -209,7 +217,7 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
             'msubject inline-block leading-snug font-semibold hover:underline text-lg break-words',
             unread() ? 'text-gray-900' : 'text-gray-800',
           ]}
-          href={props.entry.url ?? undefined}
+          href={link() ?? undefined}
           target="_blank"
           rel="noreferrer"
         >

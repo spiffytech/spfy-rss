@@ -10,6 +10,7 @@
  * Returns a cleanup function; call it from `onCleanup` inside `onMount`.
  */
 import type { EntryId } from '../shared/ids'
+import { safeUrlProtocol } from './display/policy'
 import type { Reader } from './reader'
 
 const DESKTOP_QUERY = '(min-width: 48rem)'
@@ -28,7 +29,8 @@ export const attachKeyboard = (r: Reader, onToggleViewMode: () => void): (() => 
     const id = r.currentEntryId()
     if (id == null) return
     const url = r.entries().find((entry) => entry.id === id)?.url
-    if (url) window.open(url, '_blank', 'noopener,noreferrer')
+    // Feed-supplied: only a link the display policy would keep is ever opened.
+    if (url && safeUrlProtocol(url)) window.open(url, '_blank', 'noopener,noreferrer')
   }
 
   /** One screenful of the entry pane, less a little overlap for continuity. */

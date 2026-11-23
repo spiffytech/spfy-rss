@@ -124,7 +124,7 @@ test('safeUrlProtocol accepts only the intended absolute and fragment forms', ()
 })
 
 test('attribute lists add globals once, including for unknown elements', () => {
-  expect(GLOBAL_ATTRS).toEqual(['class', 'title', 'lang', 'dir', 'id'])
+  expect(GLOBAL_ATTRS).toEqual(['class', 'title', 'lang', 'dir'])
   expect(allowedAttributesFor('p')).toEqual([...GLOBAL_ATTRS])
   expect(allowedAttributesFor('not-allowed')).toEqual([...GLOBAL_ATTRS])
   const lite = allowedAttributesFor('lite-youtube')

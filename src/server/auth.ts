@@ -23,19 +23,19 @@ export type SessionUser = { id: UserId; username: string }
 export const SESSION_COOKIE = 'reader_session'
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
-function secret(): string {
+export function sessionSecret(): string {
   const fromEnv = process.env.SESSION_SECRET
   // Required in every run, not just production: the old dev fallback was a
   // literal in the repository, which made every cookie on a misconfigured
-  // deploy forgeable. server.ts checks this at boot so a container fails to
-  // start instead of failing on the first request.
+  // deploy forgeable. server.ts reads it at boot so a misconfigured deploy
+  // fails to start instead of failing on the first request.
   if (!fromEnv) throw new Error('SESSION_SECRET is required (set it in the environment or .env)')
   return fromEnv
 }
 
 function hmac(payload: string): string {
   // Bun's HMAC entry point: CryptoHasher with a secret key.
-  return new Bun.CryptoHasher('sha256', secret()).update(payload).digest('base64url')
+  return new Bun.CryptoHasher('sha256', sessionSecret()).update(payload).digest('base64url')
 }
 
 export function signSession(user: SessionUser): string {

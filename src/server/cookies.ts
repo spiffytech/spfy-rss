@@ -28,8 +28,15 @@ const parseCookieHeader = (header: string | null): Map<string, string> => {
     if (eq < 0) continue
     const name = part.slice(0, eq).trim()
     if (name === '') continue
-    // Values are URI-encoded by the serializer below; decode defensively.
-    jar.set(name, decodeURIComponent(part.slice(eq + 1).trim()))
+    // Values are URI-encoded by the serializer below; decode defensively. A
+    // value that does not decode is kept as it arrived, because a malformed
+    // cookie must not take the request down with it.
+    const value = part.slice(eq + 1).trim()
+    try {
+      jar.set(name, decodeURIComponent(value))
+    } catch {
+      jar.set(name, value)
+    }
   }
   return jar
 }

@@ -4,6 +4,9 @@
  * hashed client assets served first.
  */
 import { startScheduler } from './src/startup'
+import { sessionSecret } from './src/server/auth'
+import { rememberSocketIp } from './src/server/client-ip'
+import { withSecurityHeaders } from './src/server/security-headers'
 
 type Fetchable = { fetch: (request: Request) => Response | Promise<Response> }
 
@@ -21,7 +24,14 @@ const fetch = app.fetch ?? app.default!.fetch
 
 const serveStatic = async (pathname: string): Promise<Response | null> => {
   if (pathname === '/') return null
-  const decoded = decodeURIComponent(pathname)
+  // A malformed escape never becomes a 500 for the whole request: it simply is
+  // not a file we serve, so the app answers it.
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    return null
+  }
   if (decoded.split('/').includes('..')) return null
 
   const file = Bun.file(new URL('.' + decoded, clientDir))
@@ -39,13 +49,20 @@ const serveStatic = async (pathname: string): Promise<Response | null> => {
   })
 }
 
+// Every request signs or reads a session cookie, so a missing SESSION_SECRET
+// would otherwise 500 even /health. Read it now and fail at boot instead.
+sessionSecret()
+
 startScheduler()
 
 Bun.serve({
   port,
-  fetch: async (request) => {
+  fetch: async (request, server) => {
+    rememberSocketIp(request, server.requestIP(request)?.address)
     const { pathname } = new URL(request.url)
-    return (await serveStatic(pathname)) ?? fetch(request)
+    // Static files bypass middleware entirely, so the headers every response
+    // carries are applied here as well.
+    return withSecurityHeaders((await serveStatic(pathname)) ?? (await fetch(request)))
   },
 })
 

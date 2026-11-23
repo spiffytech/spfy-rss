@@ -27,6 +27,8 @@ import {
 } from '../server/auth'
 import { appDb } from '../server/db-app'
 import { categories, users } from '../server/db/schema'
+import { clientIp } from '../server/client-ip'
+import { loginLimiter } from '../server/login-limiter'
 import {
   getAllFeedPrefs,
   getUserPrefs,
@@ -36,6 +38,7 @@ import {
   setUserPrefs,
   unsubscribeFeed,
 } from '../server/query/mutations'
+import { ownedFeed } from '../server/query/feed-admin'
 import {
   writtenRows as writtenRowsFromDb,
   panel as panelFromDb,
@@ -61,8 +64,15 @@ export const login = guarded(async (username: string, password: string) => {
     username,
     password,
   })
+  const ip = clientIp(requestEvent().request)
+  const retryAfterMs = loginLimiter.retryAfterMs(parsed.username, ip)
+  if (retryAfterMs > 0) throw new HttpError(429, 'too many sign-in attempts')
   const user = verifyLogin(appDb(), parsed.username, parsed.password)
-  if (!user) throw new HttpError(401, 'invalid credentials')
+  if (!user) {
+    loginLimiter.failed(parsed.username, ip)
+    throw new HttpError(401, 'invalid credentials')
+  }
+  loginLimiter.passed(parsed.username, ip)
   const event = requestEvent()
   cookieJar().set(SESSION_COOKIE, signSession(user), sessionCookieOptions())
   event.locals.user = user
@@ -75,12 +85,19 @@ export const logout = guarded(async () => {
   return { authenticated: false as const }
 })
 
-/** Is self-service registration open? Read per call so a restart alone isn't
- *  required to flip it in tests; env is still the only source. */
-const signupEnabled = (): boolean => process.env.ALLOW_SIGNUP !== '0'
+/**
+ * Is self-service registration open right now? `SIGNUP_FIRST_ONLY=1` (the
+ * default) allows exactly the signup that bootstraps a fresh instance and is
+ * closed afterwards; `0` opens registration to anyone. Read per call so a
+ * restart alone isn't required to flip it in tests; env and the user table are
+ * the only sources.
+ */
+const signupOpen = (): boolean =>
+  process.env.SIGNUP_FIRST_ONLY === '0' ||
+  db().select({ id: users.id }).from(users).limit(1).get() === undefined
 
 /** What the login page needs to decide whether to show the signup link. */
-export const signupConfig = guarded(async () => ({ enabled: signupEnabled() }))
+export const signupConfig = guarded(async () => ({ enabled: signupOpen() }))
 
 const signupSchema = z.object({
   username: z
@@ -102,7 +119,7 @@ const signupSchema = z.object({
  * the name.
  */
 export const register = guarded(async (username: unknown, password: unknown) => {
-  if (!signupEnabled()) throw new HttpError(403, 'signups are closed')
+  if (!signupOpen()) throw new HttpError(403, 'signups are closed')
   const parsed = parse(signupSchema, { username, password })
   const name = parsed.username.toLowerCase()
   const handle = db()
@@ -112,11 +129,17 @@ export const register = guarded(async (username: unknown, password: unknown) => 
   const id = newUserId(epochMs(Date.now()))
   const passwordHash = await Bun.password.hash(parsed.password, { algorithm: 'argon2id' })
   try {
-    handle
-      .insert(users)
-      .values({ id, username: name, passwordHash, createdAt: epochMs(Date.now()) })
-      .run()
+    appDb().sqlite.transaction(() => {
+      // Re-checked inside the write transaction: two signups racing on an empty
+      // instance must not both land, and SQLite serializes the write.
+      if (!signupOpen()) throw new HttpError(403, 'signups are closed')
+      handle
+        .insert(users)
+        .values({ id, username: name, passwordHash, createdAt: epochMs(Date.now()) })
+        .run()
+    })()
   } catch (error) {
+    if (error instanceof HttpError) throw error
     // Two signups racing on one name: the unique index is the authority.
     if (String(error).includes('UNIQUE')) throw new HttpError(409, 'username taken')
     throw error
@@ -253,6 +276,9 @@ export const setPrefs = authed(
   async ({ user }, feedId: FeedId | null, patch: Partial<FeedPrefs> | Partial<UserPrefs>) => {
     const handle = db()
     if (feedId) {
+      // "Which feeds may this account act on" is one rule everywhere, so a
+      // foreign feed id is a 404 here just as it is in editFeed.
+      if (!ownedFeed(appDb(), user.id, feedId)) throw new HttpError(404, 'feed not found')
       setFeedPrefs(handle, user.id, feedId, parse(feedPatchSchema, patch))
     } else {
       const prefs = parse(userPatchSchema, patch)

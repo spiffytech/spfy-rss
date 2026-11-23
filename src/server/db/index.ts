@@ -8,7 +8,7 @@
  * rolldownOptions), so Vite leaves the import alone and Bun resolves it at
  * runtime.
  */
-import { mkdirSync } from 'node:fs'
+import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Database } from 'bun:sqlite'
 
@@ -20,7 +20,15 @@ function openBunDatabase(path: string): Database {
   // `create: true` makes the FILE, not its parent directory (the old prefs
   // side-DB mkdir'd first for exactly this reason).
   mkdirSync(dirname(path), { recursive: true })
-  return new Database(path, { create: true })
+  const db = new Database(path, { create: true })
+  // The file holds password hashes and the whole reading history: the owner
+  // only. SQLite creates its journal and WAL beside it with the same mode.
+  try {
+    chmodSync(path, 0o600)
+  } catch {
+    // an in-memory database has nothing to chmod
+  }
+  return db
 }
 
 export function openDatabase(path: string): {

@@ -13,7 +13,13 @@
  */
 import DOMPurify from 'dompurify'
 
-import { POLICY, safeUrlProtocol, toDomPurifyConfig, toSanitizerConfig } from './policy'
+import {
+  allowedAttributesFor,
+  POLICY,
+  safeUrlProtocol,
+  toDomPurifyConfig,
+  toSanitizerConfig,
+} from './policy'
 import { usesAddImageTitle } from './rewrites'
 import { parseYouTubeUrl } from './youtube'
 
@@ -116,12 +122,12 @@ function walk(node: Element, feedBaseUrl: string, addImageTitle: boolean): Eleme
 
   const policy = POLICY[tag]
   if (policy) {
-    // Drop attributes outside the policy for this element.
+    // Drop attributes outside the policy for this element. The list is the
+    // policy's own attributes plus the global ones, straight from the table the
+    // sink reads, so the two cannot drift apart.
+    const allowed = allowedAttributesFor(tag)
     for (const attr of [...node.attributes]) {
-      const allowed =
-        (policy.urlAttrs ?? []).includes(attr.name) || policy.attrs.includes(attr.name)
-      if (!allowed && !['class', 'title', 'lang', 'dir', 'id'].includes(attr.name))
-        node.removeAttribute(attr.name)
+      if (!allowed.includes(attr.name)) node.removeAttribute(attr.name)
     }
     for (const [, attr] of URL_ATTRS) {
       if (node.hasAttribute(attr)) resolveOrDrop(node, attr, feedBaseUrl)

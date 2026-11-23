@@ -97,7 +97,11 @@ function ipv6ToBytes(text: string): Uint8Array | null {
   if (left === null || right === null) return null
   const fill = 16 - left.length - right.length
   if (compressed < 0 ? fill !== 0 : fill < 0) return null
-  return Uint8Array.from([...left, ...new Array<number>(compressed < 0 ? 0 : fill).fill(0), ...right])
+  return Uint8Array.from([
+    ...left,
+    ...new Array<number>(compressed < 0 ? 0 : fill).fill(0),
+    ...right,
+  ])
 }
 
 /**

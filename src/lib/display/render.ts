@@ -156,21 +156,13 @@ export function transformEntryContent(
 }
 
 /** Sink transformed HTML into an element through a safe sanitizer. */
-/** loading="lazy" on imgs/iframes + an explicit aspect-ratio on sized iframes
- *  (port of the old lazyHtml). Runs AFTER the sink so it needs no sanitizer
- *  allowance for `loading`/`style` — DOM property writes only. An iframe has
- *  no intrinsic ratio, so max-width:100% alone distorts it; deriving the ratio
- *  from width/height makes the height scale with the width. */
+/** loading="lazy" on images (port of the old lazyHtml). Runs AFTER the sink so
+ *  it needs no sanitizer allowance for `loading` — DOM property writes only.
+ *  Iframes are not reached here: the policy strips them before the sink, and
+ *  lite-youtube creates its own only after a user gesture. */
 export function applyEmbedHints(root: Element): void {
-  for (const el of root.querySelectorAll('img, iframe')) {
+  for (const el of root.querySelectorAll('img')) {
     if (!el.hasAttribute('loading')) el.setAttribute('loading', 'lazy')
-  }
-  for (const el of Array.from(root.querySelectorAll('iframe'))) {
-    const w = Number(el.getAttribute('width'))
-    const h = Number(el.getAttribute('height'))
-    if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
-      ;(el as HTMLElement).style.aspectRatio = `${w} / ${h}`
-    }
   }
 }
 

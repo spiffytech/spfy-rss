@@ -43,10 +43,12 @@ const HOSTILE_HTML = [
   '<iframe title="Feed video" src="https://www.youtube.com/watch?v=dQw4w9WgXcQ&start=42"></iframe>',
   '<a href="/relative">rel</a>',
   '<a id="empty-link" href="">empty</a>',
-  '<video id="video" src="/movie.mp4" poster="/poster.jpg" controls width="640" height="360"></video>',
+  '<video id="video" class="clip" title="Clip" lang="en" dir="ltr" data-evil="x" src="/movie.mp4" poster="/poster.jpg" controls width="640" height="360"></video>',
   '<audio id="audio" src="/audio.mp3" controls></audio>',
   '<picture><source id="srcset" srcset="/small.png 1x, https://cdn.example/large.png 2x, javascript:alert(4) 3x"></picture>',
   '<blockquote id="quote" cite="/source"><p>Quote</p></blockquote>',
+  '<img id="eager" src="/eager.png" loading="eager">',
+  '<img id="blank-title" src="/blank-title.png" title="">',
   '<img src="javascript:alert(3)">',
   // xkcd's shape: the image title is the joke (Miniflux's add_image_title).
   '<img src="https://imgs.xkcd.com/comics/standards.png" title="Alt text: the comic joke">',
@@ -427,7 +429,7 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
           hasScript: !!content && !!content.querySelector('script'),
           hasOnclick: !!content && !!content.querySelector('[onclick]'),
           hasJsUrl: !!content && Array.from(content.querySelectorAll('img')).some((i) => (i.getAttribute('src') || '').startsWith('javascript:')),
-          imgLoading: content?.querySelector('img')?.getAttribute('loading') ?? null,
+          imgLoading: content?.querySelector('img:not([id])')?.getAttribute('loading') ?? null,
           hasLiteYoutube: !!content && !!content.querySelector('lite-youtube'),
           liteVideoId: content && content.querySelector('lite-youtube') ? content.querySelector('lite-youtube').getAttribute('videoid') : null,
           liteParams: content?.querySelector('lite-youtube')?.getAttribute('params') ?? null,
@@ -469,6 +471,14 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
           audioSrc: content?.querySelector('audio')?.getAttribute('src') ?? null,
           sourceSrcset: content?.querySelector('source')?.getAttribute('srcset') ?? null,
           quoteCite: content?.querySelector('blockquote')?.getAttribute('cite') ?? null,
+          videoClass: content?.querySelector('video')?.getAttribute('class') ?? null,
+          videoTitle: content?.querySelector('video')?.getAttribute('title') ?? null,
+          videoLang: content?.querySelector('video')?.getAttribute('lang') ?? null,
+          videoDir: content?.querySelector('video')?.getAttribute('dir') ?? null,
+          videoDataEvil: content?.querySelector('video')?.getAttribute('data-evil') ?? null,
+          eagerLoading: content?.querySelector('#eager')?.getAttribute('loading') ?? null,
+          figureCount: content?.querySelectorAll('figure').length ?? 0,
+          iframeCount: content?.querySelectorAll('iframe').length ?? 0,
           warnEmoji: /\\u26A0\\uFE0F/.test(document.body.textContent ?? ''),
           warnBare: /\\u26A0(?!\\uFE0F)/.test(document.body.textContent ?? ''),
         }
@@ -518,6 +528,14 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
       audioSrc: string | null
       sourceSrcset: string | null
       quoteCite: string | null
+      videoClass: string | null
+      videoTitle: string | null
+      videoLang: string | null
+      videoDir: string | null
+      videoDataEvil: string | null
+      eagerLoading: string | null
+      figureCount: number
+      iframeCount: number
       warnEmoji: boolean
       warnBare: boolean
     }
@@ -612,6 +630,14 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
       'https://example.com/small.png 1x, https://cdn.example/large.png 2x',
     )
     expect(report.quoteCite).toBe('https://example.com/source')
+    expect(report.videoClass).toBe('clip')
+    expect(report.videoTitle).toBe('Clip')
+    expect(report.videoLang).toBe('en')
+    expect(report.videoDir).toBe('ltr')
+    expect(report.videoDataEvil).toBe(null)
+    expect(report.eagerLoading).toBe('eager') // an explicit hint is never overwritten
+    expect(report.figureCount).toBe(1) // blank title is not a comic caption
+    expect(report.iframeCount).toBe(0) // the policy strips ordinary iframes
     // fetch-error glyph: yellow ⚠️ (emoji presentation), never a bare/text ⚠ (renders red).
     expect(report.warnEmoji).toBe(true)
     expect(report.warnBare).toBe(false)

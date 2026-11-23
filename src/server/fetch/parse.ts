@@ -384,7 +384,7 @@ function parseJson(
   jitter: () => number,
 ): ParsedFeed {
   const feed = rec(parsed)
-  const siteUrl = resolveUrl(feedUrl, str(feed.home_page_url ?? feed.url)) || null
+  const siteUrl = resolveUrl(feedUrl, str(feed.home_page_url)) || null
 
   const items: ParsedItem[] = arr(feed.items).map((raw) => {
     const item = rec(raw)

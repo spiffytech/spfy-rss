@@ -243,3 +243,170 @@ describe('parse: text encoding', () => {
     expect(parseFeedBody(xml, 'https://a.example/feed', opts).items[0]!.title).toBe('Rust & C++')
   })
 })
+
+describe('parse: link, author, and fallback chains', () => {
+  test('Atom links pick the alternate URL and resolve entries against it', () => {
+    const feed = parseFeedBody(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <feed xmlns="http://www.w3.org/2005/Atom">
+        <title>T</title>
+        <link rel="self" href="https://a.example/self"/>
+        <link rel="ALTERNATE" href=" https://a.example/home "/>
+        <link rel="edit" href="https://a.example/edit"/>
+        <entry>
+          <title>One</title>
+          <id>1</id>
+          <link rel="self" href="/self"/>
+          <link rel="alternate" href="/one"/>
+          <author><name></name></author>
+          <author><name>Ann</name></author>
+        </entry>
+      </feed>`,
+      'https://feed.example/feed',
+      opts,
+    )
+    expect(feed.siteUrl).toBe('https://a.example/home')
+    expect(feed.items[0]!.url).toBe('https://a.example/one')
+    expect(feed.items[0]!.author).toBe('Ann')
+  })
+
+  test('Atom keeps a self-only feed out of the site URL and an empty link out of entries', () => {
+    const feed = parseFeedBody(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <feed xmlns="http://www.w3.org/2005/Atom">
+        <title>T</title>
+        <link rel="self" href="https://a.example/self"/>
+        <entry><title>One</title><id>1</id><link rel="edit" href=""/></entry>
+      </feed>`,
+      'https://feed.example/feed',
+      opts,
+    )
+    expect(feed.siteUrl).toBeNull()
+    expect(feed.items[0]!.url).toBeNull()
+  })
+
+  test('JSON site and item URLs resolve from home_page_url and never keep empty links', () => {
+    const feed = parseFeedBody(
+      JSON.stringify({
+        version: 'https://jsonfeed.org/version/1',
+        title: 'T',
+        home_page_url: 'https://a.example/from-url',
+        items: [
+          {
+            id: 'a',
+            url: '/a',
+            content_text: 'text',
+            date_published: '2024-01-01T10:00:00Z',
+          },
+          {
+            id: 'b',
+            url: '',
+            content_text: 'other',
+            date_modified: '2024-02-01T10:00:00Z',
+          },
+        ],
+      }),
+      'https://feed.example/feed',
+      opts,
+    )
+    expect(feed.siteUrl).toBe('https://a.example/from-url')
+    expect(feed.items[0]!.url).toBe('https://a.example/a')
+    expect(feed.items[0]!.publishedAt).toBe(epochMs(Date.parse('2024-01-01T10:00:00Z')))
+    expect(feed.items[1]!.url).toBeNull()
+    expect(feed.items[1]!.publishedAt).toBe(epochMs(Date.parse('2024-02-01T10:00:00Z')))
+  })
+
+  test('RDF falls back through title, link, creator, and date fields', () => {
+    const parse = (body: string) =>
+      parseFeedBody(
+        `<?xml version="1.0"?>
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <channel rdf:about="https://a.example/">
+            <title>Blog</title><link>https://a.example/</link>
+            <dc:creator>Chan</dc:creator>
+          </channel>
+          <item rdf:about="https://a.example/x">${body}</item>
+        </rdf:RDF>`,
+        'https://feed.example/feed',
+        opts,
+      ).items[0]!
+
+    const noTitle = parse('<link>https://a.example/post</link><description>d</description>')
+    expect(noTitle.title).toBe('https://a.example/post')
+    expect(noTitle.url).toBe('https://a.example/post')
+    expect(noTitle.author).toBe('Chan')
+
+    const titled = parse(
+      '<link>https://a.example/post</link><dc:title> RDF title </dc:title><dc:creator>Bob</dc:creator><dc:date>2025-01-02T03:04:05Z</dc:date>',
+    )
+    expect(titled.title).toBe('RDF title')
+    expect(titled.author).toBe('Bob')
+    expect(titled.publishedAt).toBe(epochMs(Date.parse('2025-01-02T03:04:05Z')))
+  })
+
+  test('invalid bases keep the original URL', () => {
+    const feed = parseFeedBody(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <feed xmlns="http://www.w3.org/2005/Atom">
+        <title>T</title>
+        <entry><title>One</title><id>1</id><link rel="alternate" href="/relative"/></entry>
+      </feed>`,
+      'not a url',
+      opts,
+    )
+    expect(feed.items[0]!.url).toBe('/relative')
+    expect(feed.items[0]!.title).toBe('One')
+  })
+})
+
+describe('parse: malformed text and metadata', () => {
+  test('control characters across the forbidden C0 range are stripped on retry', () => {
+    for (const code of [0, 7, 11, 12, 14, 31]) {
+      const control = String.fromCharCode(code)
+      const feed = parseFeedBody(
+        rssFeed(`<item><title>One${control}</title><guid isPermaLink="false">g</guid></item>`),
+        'https://a.example/feed',
+        opts,
+      )
+      expect(feed.items[0]!.title).toContain('One')
+    }
+  })
+
+  test('a title derived from HTML collapses whitespace and decodes entities', () => {
+    const feed = parseFeedBody(
+      rssFeed(
+        `<item><guid isPermaLink="false">g</guid><description><![CDATA[<p>  hello   <b>world</b> &amp; more  </p>]]></description></item>`,
+      ),
+      'https://a.example/feed',
+      opts,
+    )
+    expect(feed.items[0]!.title).toBe('hello world & more')
+  })
+
+  test('categories and JSON tags drop empty values', () => {
+    const rss = parseFeedBody(
+      rssFeed(
+        `<item><guid isPermaLink="false">g</guid><title>X</title>
+          <category></category>
+          <category>one</category>
+        </item>`,
+      ),
+      'https://a.example/feed',
+      opts,
+    )
+    expect(rss.items[0]!.tags).toEqual(['one'])
+
+    const json = parseFeedBody(
+      JSON.stringify({
+        version: 'https://jsonfeed.org/version/1',
+        title: 'T',
+        home_page_url: 'https://a.example/',
+        items: [{ id: 'g', title: 'X', tags: ['one', '', 3, 'two'] }],
+      }),
+      'https://a.example/feed',
+      opts,
+    )
+    // feedsmith normalizes JSON tag values to strings before parse sees them.
+    expect(json.items[0]!.tags).toEqual(['one', '3', 'two'])
+  })
+})

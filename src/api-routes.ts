@@ -6,7 +6,9 @@ import type { FeedId } from './shared/ids'
 import { appDb } from './server/db-app'
 import { feedIcons, feeds, icons } from './server/db/schema'
 import { fetchAndIngest } from './server/fetch/fetch-feed'
+import { MAX_FEED_BYTES } from './server/fetch/transport'
 import { livenessReport, schedulerReport, type HealthReport } from './server/health'
+import { readCappedBytes } from './server/http-body'
 import { loadSchedulerConfig } from './server/scheduler/config'
 import { readHeartbeat } from './server/scheduler/heartbeat'
 import { exportOpml } from './server/opml'
@@ -143,13 +145,26 @@ const feedIcon = (feedId: string) =>
     .where(eq(feedIcons.feedId, feedId as FeedId))
     .get()
 
+/**
+ * A feed-declared icon is untrusted bytes with an untrusted type label. An
+ * image the browser renders as an image is inert, but a script-capable type
+ * (SVG) navigated to directly becomes a document in this origin — so anything
+ * that is not a plain image leaves as a download instead.
+ */
+const isPlainImage = (mimeType: string): boolean => {
+  const type = mimeType.toLowerCase()
+  return type.startsWith('image/') && !type.startsWith('image/svg')
+}
+
 const iconResponse = (feedId: string, user: SessionUser | null): Response => {
   if (!user) return new Response('not authenticated', { status: 401, headers: NO_STORE })
   const row = feedIcon(feedId)
   if (!row) return new Response('no icon', { status: 404, headers: NO_STORE })
+  const serveable = isPlainImage(row.mimeType)
   return new Response(new Uint8Array(row.data), {
     headers: {
-      'content-type': row.mimeType,
+      'content-type': serveable ? row.mimeType : 'application/octet-stream',
+      ...(serveable ? {} : { 'content-disposition': 'attachment' }),
       // Deliberately cacheable: a favicon is a stable public asset, and the feed
       // id is unguessable. The URL does not change when the bytes do, so no
       // `immutable` — the day is the freshness bound, not a promise forever.
@@ -215,9 +230,16 @@ const webSubResponse = async (request: Request, url: URL): Promise<Response> => 
   }
 
   if (request.method === 'POST') {
-    const raw = await request.text()
+    // The token is the only address this feed has; resolve it before reading
+    // anything a caller sent.
     const feed = db.db.select().from(feeds).where(eq(feeds.websubToken, token)).get()
     if (!feed) return new Response('unknown subscription', { status: 404, headers: NO_STORE })
+    // The payload is ignored (see below) but the signature covers it, so it is
+    // still read — capped at what we would fetch from the feed ourselves, and
+    // never buffered past that.
+    const bytes = await readCappedBytes(request.body, MAX_FEED_BYTES)
+    if (bytes === null) return new Response('too large', { status: 413, headers: NO_STORE })
+    const raw = new TextDecoder().decode(bytes)
     if (!verifySignature(feed.websubToken ?? '', raw, request.headers.get('x-hub-signature'))) {
       console.warn('websub: notification rejected, bad signature', JSON.stringify(feed.title))
       return new Response('bad signature', { status: 403, headers: NO_STORE })

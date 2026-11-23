@@ -1,3 +1,8 @@
+[test]
+# Test-only environment (SESSION_SECRET, the private-fetch escape hatch for the
+# local server fixtures). See test/preload.ts.
+preload = ['./test/preload.ts']
+
 [fmt]
 # Matches .editorconfig (2 spaces, LF, 100 columns) plus the style already in
 # the source: no semicolons, single quotes. `bun fmt` reads this file.

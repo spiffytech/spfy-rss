@@ -25,11 +25,12 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 function secret(): string {
   const fromEnv = process.env.SESSION_SECRET
-  if (fromEnv) return fromEnv
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('SESSION_SECRET is required in production')
-  }
-  return 'dev-only-secret' // rotating per process in dev is fine
+  // Required in every run, not just production: the old dev fallback was a
+  // literal in the repository, which made every cookie on a misconfigured
+  // deploy forgeable. server.ts checks this at boot so a container fails to
+  // start instead of failing on the first request.
+  if (!fromEnv) throw new Error('SESSION_SECRET is required (set it in the environment or .env)')
+  return fromEnv
 }
 
 function hmac(payload: string): string {
@@ -83,6 +84,22 @@ export function sessionCookieOptions(): {
   }
 }
 
+/**
+ * A real argon2id hash of a throwaway string, verified against when the account
+ * does not exist. Without it, a guess for a missing name returns in
+ * microseconds while a guess for a real one costs an argon2 run — which reads
+ * as a list of the usernames that exist.
+ */
+let timingDecoy: string | null = null
+const spendVerifyTime = (): void => {
+  timingDecoy ??= Bun.password.hashSync('timing decoy', { algorithm: 'argon2id' })
+  try {
+    Bun.password.verifySync('timing decoy', timingDecoy)
+  } catch {
+    // a decoy that cannot be verified is still a failed attempt
+  }
+}
+
 /** Verify a login attempt. Returns the user or null (never reveals which). */
 export function verifyLogin(
   handle: ReaderHandle,
@@ -94,7 +111,10 @@ export function verifyLogin(
     .from(users)
     .where(eq(users.username, username.toLowerCase()))
     .get()
-  if (!row) return null
+  if (!row) {
+    spendVerifyTime()
+    return null
+  }
   // `''` is the reserved-name sentinel (a username claimed by the import or the
   // test seeder, with no password yet). Anything that is not an argon2 hash is
   // "no credential": `verifySync` throws on it, and an uncaught throw here is a

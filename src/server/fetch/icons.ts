@@ -9,6 +9,8 @@ import type { FeedId, IconId } from '../../shared/ids'
 import { epochMs, newIconId } from '../../shared/ids'
 import type { ReaderHandle } from '../db'
 import { feedIcons, feeds, icons } from '../db/schema'
+import { readCappedBytes } from '../http-body'
+import { outboundFetch } from './outbound'
 
 const MAX_ICON_BYTES = 512 * 1024
 /** How long a failed attempt is trusted before trying again. */
@@ -48,15 +50,17 @@ export async function ensureFeedIcon(opts: {
   for (const url of opts.candidates) {
     if (!url) continue
     try {
-      const response = await fetch(url, {
+      const response = await outboundFetch(url, {
         headers: { accept: 'image/*' },
         signal: AbortSignal.timeout(10_000),
       })
       if (!response.ok) continue
       const mimeType = response.headers.get('content-type') ?? ''
       if (!mimeType.startsWith('image/')) continue
-      const bytes = new Uint8Array(await response.arrayBuffer())
-      if (bytes.byteLength === 0 || bytes.byteLength > MAX_ICON_BYTES) continue
+      // Streamed against the cap: an "icon" that is a gigabyte long never gets
+      // buffered, it just fails and the next candidate is tried.
+      const bytes = await readCappedBytes(response.body, MAX_ICON_BYTES)
+      if (bytes === null || bytes.byteLength === 0) continue
 
       const iconId: IconId = newIconId(epochMs(opts.now ?? Date.now()))
       db.insert(icons).values({ id: iconId, mimeType, data: bytes }).run()

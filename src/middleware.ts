@@ -3,6 +3,7 @@ import type { StartMiddleware } from '@solidjs/vite-plugin'
 import { handleApiRoute } from './api-routes'
 import { readSession, SESSION_COOKIE, type SessionUser } from './server/auth'
 import { collectingCookieJar, type CookieJar } from './server/cookies'
+import { withSecurityHeaders } from './server/security-headers'
 
 declare module '@solidjs/web' {
   interface RequestEventLocals {
@@ -60,14 +61,18 @@ export default (async (event, next) => {
   event.locals.cookies = jar
   event.locals.user = readSession(jar.get(SESSION_COOKIE))
 
+  /** How every response leaves this middleware: its cookies, and the headers
+   *  every response carries whatever answered it. */
+  const respond = (response: Response): Response => {
+    for (const cookie of setCookies) response.headers.append('set-cookie', cookie)
+    return withSecurityHeaders(response)
+  }
+
   // Public URL endpoints (WebSub callbacks, health, feed icons) are plain
   // handlers: they are not RPC and must not carry the server-function protocol
   // or its same-origin CSRF check.
   const apiResponse = await handleApiRoute(request, { user: event.locals.user })
-  if (apiResponse) {
-    for (const cookie of setCookies) apiResponse.headers.append('set-cookie', cookie)
-    return apiResponse
-  }
+  if (apiResponse) return respond(apiResponse)
 
   // One complete document per render. Streaming would paint fallbacks first,
   // and this app renders its chrome (toolbar, sidebar) outside any boundary —
@@ -88,8 +93,7 @@ export default (async (event, next) => {
       status: 302,
       headers: { location: redirect, 'cache-control': 'no-store' },
     })
-    for (const cookie of setCookies) response.headers.append('set-cookie', cookie)
-    return response
+    return respond(response)
   }
 
   const response = await next()
@@ -97,6 +101,5 @@ export default (async (event, next) => {
   // user's rows and read state; server functions answer per-user reads and
   // writes. Neither may be replayed from a shared or unvalidated cache.
   response.headers.set('cache-control', isServerFunction(url.pathname) ? RPC_CACHE : DOCUMENT_CACHE)
-  for (const cookie of setCookies) response.headers.append('set-cookie', cookie)
-  return response
+  return respond(response)
 }) satisfies StartMiddleware

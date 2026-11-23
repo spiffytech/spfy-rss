@@ -16,6 +16,7 @@ import { and, eq, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import { epochMs, type FeedId } from '../../shared/ids'
 import type { ReaderHandle } from '../db'
 import { feeds } from '../db/schema'
+import { outboundFetch } from '../fetch/outbound'
 
 /** Lease we ask for. Hubs cap at ~10 days; asking for 8 leaves renewal comfortable. */
 export const LEASE_SECONDS = 8 * 86400
@@ -72,7 +73,7 @@ export async function subscribe(opts: {
     'hub.secret': opts.secret,
   })
   try {
-    const res = await fetch(opts.hub, {
+    const res = await outboundFetch(opts.hub, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body,

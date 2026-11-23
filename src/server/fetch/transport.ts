@@ -9,6 +9,8 @@
  */
 import type { EpochMs } from '../../shared/ids'
 import { epochMs } from '../../shared/ids'
+import { readCappedBytes } from '../http-body'
+import { outboundFetch } from './outbound'
 import { decodeBody } from './quirks'
 
 export type FetchOutcome =
@@ -28,7 +30,9 @@ export type FetchOutcome =
   | { kind: 'error'; message: string; httpStatus: number | null; fetchedAt: EpochMs }
 
 const MAX_REDIRECTS = 5
-const DEFAULT_MAX_BYTES = 15 * 1024 * 1024
+/** The largest feed document worth ingesting, and so the largest anything we
+ *  fetch on a feed's behalf may be. */
+export const MAX_FEED_BYTES = 15 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 30_000
 
 function parseRetryAfter(value: string | null): number | null {
@@ -55,42 +59,6 @@ function parseFreshnessMs(headers: Headers): number | null {
   return null
 }
 
-async function readCapped(
-  response: Response,
-  maxBytes: number,
-  fetchedAt: EpochMs,
-): Promise<Uint8Array | FetchOutcome> {
-  const body = response.body
-  if (!body) return new Uint8Array(0)
-  const reader = body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel()
-        return {
-          kind: 'error',
-          message: `feed exceeds ${maxBytes} bytes`,
-          httpStatus: response.status,
-          fetchedAt,
-        }
-      }
-      chunks.push(value)
-    }
-  }
-  const bytes = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return bytes
-}
-
 export async function fetchFeed(
   url: string,
   opts: {
@@ -102,7 +70,7 @@ export async function fetchFeed(
   } = {},
 ): Promise<FetchOutcome> {
   const fetchedAt = epochMs(Date.now())
-  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES
+  const maxBytes = opts.maxBytes ?? MAX_FEED_BYTES
   let current = url
   let permanentlyMoved = false
 
@@ -117,7 +85,7 @@ export async function fetchFeed(
 
     let response: Response
     try {
-      response = await fetch(current, {
+      response = await outboundFetch(current, {
         headers,
         redirect: 'manual',
         signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
@@ -168,8 +136,14 @@ export async function fetchFeed(
       }
     }
 
-    const bytes = await readCapped(response, maxBytes, fetchedAt)
-    if (!(bytes instanceof Uint8Array)) return bytes
+    const bytes = await readCappedBytes(response.body, maxBytes)
+    if (bytes === null)
+      return {
+        kind: 'error',
+        message: `feed exceeds ${maxBytes} bytes`,
+        httpStatus: response.status,
+        fetchedAt,
+      }
     return {
       kind: 'ok',
       body: decodeBody(bytes, response.headers.get('content-type')),

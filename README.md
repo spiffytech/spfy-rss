@@ -41,10 +41,11 @@ Environment (all documented, with defaults, in `.env.example`):
 
 | Variable                                      | Meaning                                                                              |
 | --------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `SESSION_SECRET`                              | HMAC key for session cookies. Required in production.                                |
+| `SESSION_SECRET`                              | HMAC key for session cookies. Required in every run.                                 |
 | `READER_DB_PATH`                              | SQLite file (default `./data/reader.sqlite`).                                        |
 | `PORT`                                        | HTTP port (default `5173`; the container sets `3000`).                               |
-| `ALLOW_SIGNUP`                                | Self-service registration. On by default; set `0` to close it.                       |
+| `SIGNUP_FIRST_ONLY`                           | `1` (default): only the signup that bootstraps an empty instance. `0`: open to all.  |
+| `READER_ALLOW_PRIVATE_FETCH`                  | Fetch URLs resolving to private addresses. Off by default.                           |
 | `MIGRATIONS_DIR`                              | Drizzle migrations folder (defaults to `./drizzle`).                                 |
 | `READER_PUBLIC_URL`                           | Public origin WebSub hubs POST back to. Empty = no WebSub.                           |
 | `SCHEDULER_ENABLED`                           | `0` pauses the poll loop (same as the `.scheduler-off` flag).                        |
@@ -86,12 +87,19 @@ created on first run and git-ignored.
 `Dockerfile` builds from the repository root; compose supplies `SESSION_SECRET`,
 `READER_PUBLIC_URL` and the volume that backs `/data`.
 
+The app fetches what feeds point at (feed URLs and their redirects, feed-declared
+icons, WebSub hubs) and refuses anything that is not http(s) on a public address,
+so a subscription cannot reach a metadata service or the inside of the network.
+`READER_ALLOW_PRIVATE_FETCH=1` turns the address rule off for an
+inside-the-network deployment.
+
 ## Authentication
 
 Argon2id passwords, one HMAC-signed `httpOnly` session cookie (30 days), no
-sessions table. Signup is available unless `ALLOW_SIGNUP=0`; new accounts start
-with no feeds. Existing imported Miniflux users have an empty password hash and
-must be given one:
+sessions table. The first signup bootstraps an instance with no accounts and
+registration closes behind it (`SIGNUP_FIRST_ONLY=0` opens it to anyone); new
+accounts start with no feeds. Existing imported Miniflux users have an empty
+password hash and must be given one:
 
 ```sh
 echo -n 'correct horse' | bun run scripts/set-password.ts spiffy

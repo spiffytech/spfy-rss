@@ -6,7 +6,7 @@ import * as api from '../server/actions'
 /**
  * Self-service registration. The form exists only when the server allows it;
  * the action re-checks, so a direct visit (or a bookmarked form) cannot create
- * an account once `ALLOW_SIGNUP=0`.
+ * an account once registration has closed (see `signupOpen` in server/auth.ts).
  */
 export const SignupPage = () => {
   const navigate = useNavigate()

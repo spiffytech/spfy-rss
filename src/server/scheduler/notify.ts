@@ -9,6 +9,11 @@ function scrub(s: string): string {
 /**
  * ntfy alert posting. Best-effort: never throws, never hangs the loop —
  * a short timeout and a swallowed error are exactly what we want here.
+ *
+ * This is the one outbound request that does NOT go through the URL guard
+ * (src/server/fetch/outbound.ts): the destination is the operator's own
+ * SCHEDULER_NTFY_URL, not something a feed or an account holder supplied, and
+ * an inside-the-network ntfy is a normal thing to point it at.
  */
 export async function notify(url: string, title: string, message: string): Promise<void> {
   if (!url) return // empty URL = alerts disabled

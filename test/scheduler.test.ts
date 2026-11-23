@@ -233,3 +233,65 @@ describe('time helpers', () => {
     expect(epochDay(TODAY * DAY + 1)).toBe(TODAY)
   })
 })
+
+describe('model boundaries', () => {
+  test('stamps outside the day are ignored, and an all-invalid window has no model', () => {
+    const model = buildFeedModel(
+      input({ stamps: [-1, 1440, 30], dayCounts: new Map([[TODAY, 1]]) }),
+      {
+        entryFrequencyFactor: 1,
+        maxPollsPerDay: 288,
+        learningWindowDays: 90,
+        rateHalfLifeDays: 7,
+        nowEpochDay: TODAY,
+      },
+    )
+    expect(model).not.toBeNull()
+    expect(model!.pollMinutes(0)).toHaveLength(2)
+    expect(
+      buildFeedModel(input({ stamps: [-1, 1440], dayCounts: new Map([[TODAY, 1]]) }), {
+        entryFrequencyFactor: 1,
+        maxPollsPerDay: 288,
+        learningWindowDays: 90,
+        rateHalfLifeDays: 7,
+        nowEpochDay: TODAY,
+      }),
+    ).toBeNull()
+  })
+
+  test('a punctual feed has a tight delivery window and a past-tail poll', () => {
+    const model = modelOf(
+      input({
+        stamps: Array.from({ length: 20 }, () => 21 * 60),
+        dayCounts: new Map([[TODAY, 20]]),
+      }),
+    )
+    // Smoothing can put the first qualifying bin one slot before the mode; the
+    // contract is a tight window and the past-tail pair, not one exact bin.
+    expect(model.deliverySpanMinute).toBeLessThanOrEqual(180)
+    expect(model.pollMinutes(0)).toEqual([21 * 60, 21 * 60 + 20])
+  })
+
+  test('publishes outside the learned window earn insurance polls', () => {
+    const stamps = [...Array.from({ length: 18 }, () => 10 * 60), 23 * 60, 23 * 60 + 30]
+    const model = modelOf(input({ stamps, dayCounts: new Map([[TODAY, stamps.length]]) }))
+    expect(model.outsideFrac).toBeGreaterThan(0.05)
+    expect(model.pollMinutes(0).length).toBeGreaterThan(model.budget[0] ?? 0)
+  })
+
+  test('an unmodelled failing feed is never clamped to the staleness bound', () => {
+    const probe = planTarget(
+      { id: FID, url: 'https://x/feed', checkedAt: NOW, nextCheckAt: null, parsingErrorCount: 30 },
+      null,
+      bounds,
+      { nowMs: NOW, justFetched: false },
+    )
+    expect(probe).toBe(NOW + 7680 * 60_000)
+    expect(probe).toBeGreaterThan(NOW + bounds.maxIntervalMinutes * 60_000)
+  })
+
+  test('jitter is stable for an empty id', () => {
+    expect(stableJitter('')).toBe(stableJitter(''))
+    expect(stableJitter('')).toBeGreaterThanOrEqual(0)
+  })
+})

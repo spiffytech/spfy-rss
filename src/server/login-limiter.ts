@@ -23,6 +23,10 @@ export type LoginLimiter = {
 }
 
 const WINDOW_MS = 15 * 60_000
+/** Above this many tracked keys, the ones whose window has expired are dropped:
+ *  a caller who rotates names or addresses must not be able to grow the map
+ *  without end. */
+const PRUNE_AT = 10_000
 
 const LIMITS: Array<{ key: (username: string, ip: string) => string; max: number }> = [
   { key: (username) => `u:${username}`, max: 25 },
@@ -40,6 +44,10 @@ export const createLoginLimiter = (): LoginLimiter => {
   const slot = (key: string, now: number): Window => {
     const found = windows.get(key)
     if (found && now - found.start < WINDOW_MS) return found
+    if (windows.size >= PRUNE_AT) {
+      for (const [stale, window] of windows)
+        if (now - window.start >= WINDOW_MS) windows.delete(stale)
+    }
     const fresh = { start: now, count: 0 }
     windows.set(key, fresh)
     return fresh
@@ -50,8 +58,11 @@ export const createLoginLimiter = (): LoginLimiter => {
       const name = username.toLowerCase()
       let wait = 0
       for (const limit of LIMITS) {
-        const window = slot(limit.key(name, ip), now)
-        if (window.count >= limit.max) wait = Math.max(wait, window.start + WINDOW_MS - now)
+        // A lookup only: asking whether an attempt may run must not track it.
+        const window = windows.get(limit.key(name, ip))
+        if (window && now - window.start < WINDOW_MS && window.count >= limit.max) {
+          wait = Math.max(wait, window.start + WINDOW_MS - now)
+        }
       }
       return wait
     },

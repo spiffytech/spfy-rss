@@ -30,8 +30,13 @@ export const LoginPage = () => {
     try {
       await api.login(username(), password())
       await navigate('/')
-    } catch {
-      setError('Sign-in failed. Check your credentials.')
+    } catch (failure) {
+      const status = failure instanceof Response ? failure.status : null
+      setError(
+        status === 429
+          ? 'Too many sign-in attempts. Wait a few minutes, then try again.'
+          : 'Sign-in failed. Check your credentials.',
+      )
       setPassword('')
     } finally {
       setSubmitting(false)

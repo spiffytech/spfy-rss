@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 
-import { verifyLogin } from '../src/server/auth'
+import { signSession, signupOpen, verifyLogin } from '../src/server/auth'
 import { openDatabase } from '../src/server/db'
 import { epochMs, newUserId } from '../src/shared/ids'
 
@@ -35,4 +35,46 @@ test('a real credential verifies in both directions', () => {
   expect(verifyLogin(handle, 'spiffy', 'hunter2')?.username).toBe('spiffy')
   expect(verifyLogin(handle, 'spiffy', 'wrong')).toBeNull()
   handle.sqlite.close()
+})
+
+test('a missing account costs the same work as a wrong password', () => {
+  const handle = seed(Bun.password.hashSync('hunter2'))
+  const started = performance.now()
+  expect(verifyLogin(handle, 'nobody', 'x')).toBeNull()
+  // The decoy argon2 verify is what makes this take time; a bare "no such user"
+  // return would come back in microseconds and read as a list of real names.
+  expect(performance.now() - started).toBeGreaterThan(1)
+  handle.sqlite.close()
+})
+
+test('a session cannot be signed without SESSION_SECRET', () => {
+  const saved = process.env.SESSION_SECRET
+  delete process.env.SESSION_SECRET
+  try {
+    expect(() => signSession({ id: newUserId(epochMs(NOW)), username: 'spiffy' })).toThrow(
+      'SESSION_SECRET',
+    )
+  } finally {
+    process.env.SESSION_SECRET = saved
+  }
+})
+
+test('the first signup bootstraps the instance; after that it is closed', () => {
+  const saved = process.env.SIGNUP_FIRST_ONLY
+  delete process.env.SIGNUP_FIRST_ONLY
+  try {
+    const empty = openDatabase(':memory:')
+    expect(signupOpen(empty)).toBe(true)
+    empty.sqlite.close()
+
+    const claimed = seed('')
+    expect(signupOpen(claimed)).toBe(false)
+
+    process.env.SIGNUP_FIRST_ONLY = '0'
+    expect(signupOpen(claimed)).toBe(true)
+    claimed.sqlite.close()
+  } finally {
+    if (saved === undefined) delete process.env.SIGNUP_FIRST_ONLY
+    else process.env.SIGNUP_FIRST_ONLY = saved
+  }
 })

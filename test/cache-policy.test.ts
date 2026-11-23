@@ -19,6 +19,7 @@ process.env.SESSION_SECRET = 'cache-policy'
 
 const { default: middleware } = await import('../src/middleware')
 const { handleApiRoute } = await import('../src/api-routes')
+const { MAX_FEED_BYTES } = await import('../src/server/fetch/transport')
 const { BUILD_ID } = await import('../src/shared/build')
 const { signSession } = await import('../src/server/auth')
 const { openDatabase } = await import('../src/server/db')
@@ -103,6 +104,17 @@ test('documents are private and always revalidated', async () => {
   expect(signup.headers.get('cache-control')).toBe('private, no-cache')
 })
 
+test('every response carries the headers that make it safe to be a page', async () => {
+  // Through the middleware, which is where they are applied: both a document
+  // and a machine-facing response come out of it.
+  for (const path of ['/', '/health']) {
+    const response = await runMiddleware(path, { cookie })
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(response.headers.get('content-security-policy')).toBe("frame-ancestors 'self'")
+    expect(response.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin')
+  }
+})
+
 test('server functions are never stored', async () => {
   const rpc = await runMiddleware('/_server/data/viewPanel-abc', { cookie })
   expect(rpc.status).toBe(200)
@@ -168,6 +180,32 @@ test('feed icons opt into a day of private caching', async () => {
   const icon = await api(`/api/icons/${feedId.id}`)
   expect(icon?.status).toBe(200)
   expect(icon?.headers.get('cache-control')).toBe('private, max-age=86400')
+  expect(icon?.headers.get('content-type')).toBe('image/png')
+})
+
+test('an icon that is not a plain image is served as a download, not as itself', async () => {
+  // A feed-declared icon is untrusted bytes with an untrusted type label: an
+  // SVG rendered as a document would run its script in this origin.
+  const handle = openDatabase(dbPath)
+  const owner = handle.sqlite.query('SELECT id FROM users LIMIT 1').get() as { id: string }
+  const feedId = newFeedId(epochMs(NOW))
+  handle.sqlite.run(
+    'INSERT INTO feeds (id, user_id, title, feed_url, created_at) VALUES (?, ?, ?, ?, ?)',
+    [feedId, owner.id, 'SVG feed', 'https://example.com/svg-feed', NOW],
+  )
+  const iconId = newIconId(epochMs(NOW))
+  handle.sqlite.run('INSERT INTO icons (id, mime_type, data) VALUES (?, ?, ?)', [
+    iconId,
+    'image/svg+xml',
+    new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>'),
+  ])
+  handle.sqlite.run('INSERT INTO feed_icons (feed_id, icon_id) VALUES (?, ?)', [feedId, iconId])
+  handle.sqlite.close()
+
+  const icon = await api(`/api/icons/${feedId}`)
+  expect(icon?.status).toBe(200)
+  expect(icon?.headers.get('content-type')).toBe('application/octet-stream')
+  expect(icon?.headers.get('content-disposition')).toBe('attachment')
 })
 
 test('WebSub handshakes are never stored', async () => {
@@ -178,6 +216,30 @@ test('WebSub handshakes are never stored', async () => {
   expect(verify?.status).toBe(200)
   expect(await verify?.text()).toBe('abc')
   expect(verify?.headers.get('cache-control')).toBe('no-store')
+})
+
+test('a WebSub notification is read against a cap, and only for a known token', async () => {
+  const post = (path: string, body: string, signature?: string) =>
+    handleApiRoute(
+      new Request(`http://reader.test${path}`, {
+        method: 'POST',
+        body,
+        headers: signature ? { 'x-hub-signature': signature } : undefined,
+      }),
+      { user: null },
+    )
+
+  // A token that matches no feed is refused before the body is read at all.
+  const unknown = await post('/api/websub/no-such-token', 'x'.repeat(1024))
+  expect(unknown?.status).toBe(404)
+
+  // The payload is ignored but the signature covers it, so it is read — never
+  // past what we would fetch from the feed ourselves.
+  const huge = await post('/api/websub/websub-token', 'x'.repeat(MAX_FEED_BYTES + 1))
+  expect(huge?.status).toBe(413)
+
+  const forged = await post('/api/websub/websub-token', 'payload', 'sha1=00')
+  expect(forged?.status).toBe(403)
 })
 
 test('machine-facing paths never become a page', async () => {

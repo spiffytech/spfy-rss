@@ -23,6 +23,7 @@ import {
   SESSION_COOKIE,
   sessionCookieOptions,
   signSession,
+  signupOpen,
   verifyLogin,
 } from '../server/auth'
 import { appDb } from '../server/db-app'
@@ -85,19 +86,8 @@ export const logout = guarded(async () => {
   return { authenticated: false as const }
 })
 
-/**
- * Is self-service registration open right now? `SIGNUP_FIRST_ONLY=1` (the
- * default) allows exactly the signup that bootstraps a fresh instance and is
- * closed afterwards; `0` opens registration to anyone. Read per call so a
- * restart alone isn't required to flip it in tests; env and the user table are
- * the only sources.
- */
-const signupOpen = (): boolean =>
-  process.env.SIGNUP_FIRST_ONLY === '0' ||
-  db().select({ id: users.id }).from(users).limit(1).get() === undefined
-
 /** What the login page needs to decide whether to show the signup link. */
-export const signupConfig = guarded(async () => ({ enabled: signupOpen() }))
+export const signupConfig = guarded(async () => ({ enabled: signupOpen(appDb()) }))
 
 const signupSchema = z.object({
   username: z
@@ -119,20 +109,21 @@ const signupSchema = z.object({
  * the name.
  */
 export const register = guarded(async (username: unknown, password: unknown) => {
-  if (!signupOpen()) throw new HttpError(403, 'signups are closed')
+  const app = appDb()
+  if (!signupOpen(app)) throw new HttpError(403, 'signups are closed')
   const parsed = parse(signupSchema, { username, password })
   const name = parsed.username.toLowerCase()
-  const handle = db()
+  const handle = app.db
   if (handle.select({ id: users.id }).from(users).where(eq(users.username, name)).get()) {
     throw new HttpError(409, 'username taken')
   }
   const id = newUserId(epochMs(Date.now()))
   const passwordHash = await Bun.password.hash(parsed.password, { algorithm: 'argon2id' })
   try {
-    appDb().sqlite.transaction(() => {
+    app.sqlite.transaction(() => {
       // Re-checked inside the write transaction: two signups racing on an empty
       // instance must not both land, and SQLite serializes the write.
-      if (!signupOpen()) throw new HttpError(403, 'signups are closed')
+      if (!signupOpen(app)) throw new HttpError(403, 'signups are closed')
       handle
         .insert(users)
         .values({ id, username: name, passwordHash, createdAt: epochMs(Date.now()) })

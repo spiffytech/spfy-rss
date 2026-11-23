@@ -130,6 +130,15 @@ export function verifyLogin(
   return ok ? { id: row.id, username: row.username } : null
 }
 
+/**
+ * May a visitor create an account right now? `SIGNUP_FIRST_ONLY=1` (the
+ * default) allows exactly the signup that bootstraps an instance with no
+ * accounts and is closed afterwards; `0` opens registration to anyone.
+ */
+export const signupOpen = (handle: ReaderHandle): boolean =>
+  process.env.SIGNUP_FIRST_ONLY === '0' ||
+  handle.db.select({ id: users.id }).from(users).limit(1).get() === undefined
+
 // ---- The server-function gate ----
 
 /** A failure the caller sees as an HTTP status rather than a 500. */

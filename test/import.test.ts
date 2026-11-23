@@ -209,3 +209,56 @@ describe('Miniflux import', () => {
     expect(bad.hashDiff.missingInDb).toBe(1)
   })
 })
+
+describe('verification gate boundaries', () => {
+  test('a source feed the DB does not have is named', () => {
+    const { handle, dumpDir, prefsDbPath } = setup()
+    const dump = fixtureDump()
+    dump.feeds = [
+      ...(dump.feeds ?? []),
+      {
+        id: 101,
+        user_id: 1,
+        category_id: 10,
+        title: 'Other',
+        feed_url: 'https://b.example/feed',
+        site_url: 'https://b.example',
+        created_at: 3001,
+      },
+    ]
+    loadFromDump({ handle, dumpDir, prefsDbPath, now: 9999 })
+    writeDump(dumpDir, dump)
+    const report = verifyImport({ handle, dumpDir })
+    expect(report.pass).toBe(false)
+    expect(
+      report.problems.some((p) => p.includes("feed 'https://b.example/feed' missing in db")),
+    ).toBe(true)
+  })
+
+  test('status and published ranges are compared against the source', () => {
+    const { handle, dumpDir, prefsDbPath } = setup()
+    loadFromDump({ handle, dumpDir, prefsDbPath, now: 9999 })
+    handle.sqlite.run("UPDATE entries SET status = 'removed' WHERE hash = 'h1'")
+    const report = verifyImport({ handle, dumpDir })
+    expect(report.pass).toBe(false)
+    expect(report.problems.some((p) => p.startsWith("status 'unread'"))).toBe(true)
+    expect(report.problems.some((p) => p.startsWith('published_at range'))).toBe(true)
+  })
+
+  test('per-feed entry counts are checked, and identical icons dedupe', () => {
+    const { handle, dumpDir, prefsDbPath } = setup()
+    const dump = fixtureDump()
+    dump.icons = [...(dump.icons ?? []), { id: 8, mime_type: 'image/png', content: b64([1, 2, 3]) }]
+    writeDump(dumpDir, dump)
+    loadFromDump({ handle, dumpDir, prefsDbPath, now: 9999 })
+    const clean = verifyImport({ handle, dumpDir })
+    expect(clean.pass).toBe(true)
+    expect(clean.counts.source.icons).toBe(1)
+
+    handle.sqlite.run("DELETE FROM entries WHERE hash = 'h2'")
+    const drifted = verifyImport({ handle, dumpDir })
+    expect(drifted.perFeedMismatches).toHaveLength(1)
+    expect(drifted.perFeedMismatches[0]!.source).toBe(3)
+    expect(drifted.perFeedMismatches[0]!.db).toBe(2)
+  })
+})

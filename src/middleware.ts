@@ -1,9 +1,16 @@
 import type { StartMiddleware } from '@solidjs/vite-plugin'
 
 import { handleApiRoute } from './api-routes'
-import { readSession, SESSION_COOKIE, type SessionUser } from './server/auth'
+import { readSession, SESSION_COOKIE, sessionSecret, type SessionUser } from './server/auth'
 import { collectingCookieJar, type CookieJar } from './server/cookies'
 import { withSecurityHeaders } from './server/security-headers'
+
+// Every request signs or reads a session cookie, and this module is what every
+// serving entry loads (`server.ts`, and `vite dev` through the middleware
+// hook) — so a missing SESSION_SECRET fails at boot instead of as a 500 on the
+// first request. server.ts checks it again at its own boot for the static-file
+// path, where a wrong secret must not come up quietly either.
+sessionSecret()
 
 declare module '@solidjs/web' {
   interface RequestEventLocals {

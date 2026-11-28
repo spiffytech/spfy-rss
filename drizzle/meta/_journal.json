@@ -50,6 +50,13 @@
       "when": 1794121454582,
       "tag": "0006_broad_morlun",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1795404408285,
+      "tag": "0007_naive_yellowjacket",
+      "breakpoints": true
     }
   ]
 }

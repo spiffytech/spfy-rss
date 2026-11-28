@@ -55,6 +55,7 @@ import {
 } from '../shared/prefs'
 import { editFeed as editFeedInDb, subscribe as subscribeFeed } from '../server/fetch/subscribe'
 import { importOpml as importOpmlFile } from '../server/opml'
+import { cancelSubscription } from '../server/websub'
 
 const db = () => appDb().db
 
@@ -346,8 +347,13 @@ export const importOpml = authed(async ({ user }, text: unknown) => {
 })
 
 export const unsubscribe = authed(async ({ user }, feedId: FeedId) => {
-  if (!unsubscribeFeed(appDb(), { userId: user.id, feedId })) {
+  const app = appDb()
+  // Read the row before it goes: the hub is told, and its confirmation is what
+  // stops the pings (a lapsed lease does the same job if it never answers).
+  const feed = ownedFeed(app, user.id, feedId)
+  if (!feed || !unsubscribeFeed(app, { userId: user.id, feedId })) {
     throw new HttpError(404, 'feed not found')
   }
+  void cancelSubscription(feed)
   return { ok: true as const }
 })

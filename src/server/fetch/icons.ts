@@ -50,7 +50,7 @@ export async function ensureFeedIcon(opts: {
   for (const url of opts.candidates) {
     if (!url) continue
     try {
-      const response = await outboundFetch(url, {
+      const { response } = await outboundFetch(url, {
         headers: { accept: 'image/*' },
         signal: AbortSignal.timeout(10_000),
       })

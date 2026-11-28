@@ -47,6 +47,10 @@ export const createLoginLimiter = (): LoginLimiter => {
     if (windows.size >= PRUNE_AT) {
       for (const [stale, window] of windows)
         if (now - window.start >= WINDOW_MS) windows.delete(stale)
+      // Still full of live windows: drop the oldest rather than grow past the
+      // ceiling. Eviction costs those keys their count, which is the right
+      // trade — no caller gets to size our memory.
+      while (windows.size >= PRUNE_AT) windows.delete(windows.keys().next().value!)
     }
     const fresh = { start: now, count: 0 }
     windows.set(key, fresh)

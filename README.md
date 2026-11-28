@@ -45,7 +45,7 @@ Environment (all documented, with defaults, in `.env.example`):
 | `READER_DB_PATH`                              | SQLite file (default `./data/reader.sqlite`).                                        |
 | `PORT`                                        | HTTP port (default `5173`; the container sets `3000`).                               |
 | `SIGNUP_FIRST_ONLY`                           | `1` (default): only the signup that bootstraps an empty instance. `0`: open to all.  |
-| `READER_ALLOW_PRIVATE_FETCH`                  | Fetch URLs resolving to private addresses. Off by default.                           |
+| `READER_ALLOW_PRIVATE_FETCH`                  | `loopback`/`private` allow inside-the-network feeds. Off by default.                 |
 | `MIGRATIONS_DIR`                              | Drizzle migrations folder (defaults to `./drizzle`).                                 |
 | `READER_PUBLIC_URL`                           | Public origin WebSub hubs POST back to. Empty = no WebSub.                           |
 | `SCHEDULER_ENABLED`                           | `0` pauses the poll loop (same as the `.scheduler-off` flag).                        |

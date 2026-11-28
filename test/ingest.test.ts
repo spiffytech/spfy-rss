@@ -24,6 +24,7 @@ function ok(body: string, over: Partial<Extract<FetchOutcome, { kind: 'ok' }>> =
     lastModified: null,
     finalUrl: 'https://a.example/feed',
     freshnessMs: null,
+    linkHeader: null,
     permanentlyMoved: false,
     fetchedAt: epochMs(NOW),
     ...over,

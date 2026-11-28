@@ -135,8 +135,11 @@ export function verifyLogin(
  * default) allows exactly the signup that bootstraps an instance with no
  * accounts and is closed afterwards; `0` opens registration to anyone.
  */
+/** Values of `SIGNUP_FIRST_ONLY` that mean "anyone may register". */
+const OPEN_SIGNUP_VALUES = ['0', 'false', 'no', 'off']
+
 export const signupOpen = (handle: ReaderHandle): boolean =>
-  process.env.SIGNUP_FIRST_ONLY === '0' ||
+  OPEN_SIGNUP_VALUES.includes((process.env.SIGNUP_FIRST_ONLY ?? '').toLowerCase()) ||
   handle.db.select({ id: users.id }).from(users).limit(1).get() === undefined
 
 // ---- The server-function gate ----

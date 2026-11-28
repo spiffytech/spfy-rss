@@ -76,6 +76,43 @@ test('ensureFeedIcon fetches bytes once and then stands down', async () => {
   server.stop(true)
 })
 
+test('an icon that redirects to a private address is not fetched or stored', async () => {
+  let hits = 0
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      hits++
+      return Response.redirect('http://10.255.255.1/secret.png', 302)
+    },
+  })
+  const { handle } = setup()
+  const feedId = newFeedId(epochMs(NOW))
+  handle.sqlite.run(
+    'INSERT INTO feeds (id, user_id, category_id, title, feed_url, created_at) VALUES (?, (SELECT id FROM users), (SELECT id FROM categories), ?, ?, ?)',
+    [feedId, 'Blog', 'https://a.example/feed', NOW],
+  )
+  const previous = process.env.READER_ALLOW_PRIVATE_FETCH
+  process.env.READER_ALLOW_PRIVATE_FETCH = 'loopback'
+  try {
+    expect(
+      await ensureFeedIcon({
+        handle,
+        feedId,
+        candidates: [`http://localhost:${server.port}/icon.png`],
+        now: NOW,
+      }),
+    ).toBe(false)
+    // The redirect target is refused before any connection: one request, and
+    // nothing to show for it.
+    expect(hits).toBe(1)
+    expect(handle.db.select().from(feedIcons).all()).toHaveLength(0)
+  } finally {
+    process.env.READER_ALLOW_PRIVATE_FETCH = previous
+    server.stop(true)
+    handle.sqlite.close()
+  }
+})
+
 test('a failed icon attempt is retried only after the window', async () => {
   let hits = 0
   const server = Bun.serve({

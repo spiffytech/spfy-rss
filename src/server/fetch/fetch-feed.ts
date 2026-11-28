@@ -117,7 +117,14 @@ export function ingestFeedOutcome(opts: {
   // Opportunistic WebSub discovery: the document is already in hand, so finding
   // `rel="hub"` costs nothing on the common path. Fire-and-forget — a hub that
   // is slow or down must never delay or fail an ingest.
-  void ensureSubscribed(opts.handle, opts.feedId, feed.feedUrl, outcome.body, now).catch(() => {})
+  void ensureSubscribed({
+    handle: opts.handle,
+    feedId: opts.feedId,
+    feedUrl: feed.feedUrl,
+    linkHeader: outcome.linkHeader,
+    xml: outcome.body,
+    now,
+  }).catch(() => {})
 
   const counts = sqlite.transaction(() => {
     let inserted = 0

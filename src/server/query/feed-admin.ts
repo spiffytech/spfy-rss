@@ -192,8 +192,11 @@ export function updateFeedRow(
             nextCheckAt: null,
             fetchAfterAt: null,
             websubHub: null,
+            websubTopic: null,
             websubLeaseUntil: null,
             websubToken: null,
+            websubSecret: null,
+            websubRetryAt: null,
           }
         : {}),
     })

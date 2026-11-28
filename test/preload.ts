@@ -3,9 +3,10 @@
  *
  *  - `SESSION_SECRET` is required by every run (see src/server/auth.ts), and a
  *    test run has no .env to supply it.
- *  - `READER_ALLOW_PRIVATE_FETCH` lets the suite fetch from the local
- *    `Bun.serve` fixtures (`http://localhost:<port>`), which the outbound guard
- *    refuses in production. The guard's own tests turn it off to assert blocking.
+ *  - `READER_ALLOW_PRIVATE_FETCH=loopback` lets the suite fetch from the local
+ *    `Bun.serve` fixtures (`http://localhost:<port>`) while the address rule
+ *    stays live — a regression that weakens it shows up here. The guard's own
+ *    tests turn the rule stricter or looser as they need.
  */
 process.env.SESSION_SECRET ||= 'test-only-secret'
-process.env.READER_ALLOW_PRIVATE_FETCH ||= '1'
+process.env.READER_ALLOW_PRIVATE_FETCH ||= 'loopback'

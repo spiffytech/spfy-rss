@@ -12,7 +12,7 @@ import { readCappedBytes } from './server/http-body'
 import { loadSchedulerConfig } from './server/scheduler/config'
 import { readHeartbeat } from './server/scheduler/heartbeat'
 import { exportOpml } from './server/opml'
-import { verifySignature } from './server/websub'
+import { acceptDelivery, answerVerification } from './server/websub'
 
 export interface ApiContext {
   user: SessionUser | null
@@ -175,89 +175,61 @@ const iconResponse = (feedId: string, user: SessionUser | null): Response => {
 
 /**
  * WebSub callback. Deliberately UNAUTHENTICATED — hubs POST here as themselves.
- * The per-feed token in the URL is what makes this safe: it is 32 bytes of
- * randomness and is the only way to address a feed, so a stranger cannot aim a
- * notification at one, nor make us fetch anything but a feed's own URL. The same
- * token doubles as the HMAC secret.
+ * The per-feed token in the URL is what addresses a subscription: 24 bytes of
+ * randomness, so a stranger cannot aim a delivery at one. The HMAC secret is
+ * separate from it and never appears in a URL (see server/websub/index.ts).
  *
- * GET  — hub verification: echo hub.challenge
- * POST — a notification arrived: refetch that feed now
+ * GET  — hub verification: echo hub.challenge, grant the lease it names
+ * POST — a delivery arrived: acknowledge, then refetch that feed
  */
 const webSubResponse = async (request: Request, url: URL): Promise<Response> => {
   const token = url.pathname.slice('/api/websub/'.length)
   const db = appDb()
+  const feed = db.db.select().from(feeds).where(eq(feeds.websubToken, token)).get()
+
+  if (!feed) {
+    // An unknown token is a subscription that is gone: to a hub delivering
+    // content, 410 means exactly that (W3C §7) and it stops. A verification we
+    // cannot match is a 404 (§5.3).
+    return new Response('unknown subscription', {
+      status: request.method === 'POST' ? 410 : 404,
+      headers: NO_STORE,
+    })
+  }
 
   if (request.method === 'GET') {
-    const mode = url.searchParams.get('hub.mode')
-    const challenge = url.searchParams.get('hub.challenge')
-    const topic = url.searchParams.get('hub.topic')
-    if (mode !== 'subscribe' && mode !== 'unsubscribe')
-      return new Response('bad mode', { status: 400, headers: NO_STORE })
-    if (!challenge) return new Response('no challenge', { status: 400, headers: NO_STORE })
-    const feed = db.db.select().from(feeds).where(eq(feeds.websubToken, token)).get()
-    if (!feed) return new Response('unknown subscription', { status: 404, headers: NO_STORE })
-    // The hub tells us which topic it thinks it is verifying. Refuse a mismatch
-    // so one feed's token can never be used to verify another's.
-    if (topic && topic !== feed.feedUrl) {
-      // The hub is verifying a topic we did not subscribe to. Any lease we
-      // claimed on the subscribe POST is now a lie: drop it so "covered" is
-      // never true while no push can arrive.
-      db.db.update(feeds).set({ websubLeaseUntil: null }).where(eq(feeds.id, feed.id)).run()
-      console.warn('websub: verification refused, topic mismatch', feed.feedUrl, 'vs', topic)
-      return new Response('topic mismatch', { status: 404, headers: NO_STORE })
-    }
-
-    // On unsubscribe the hub is confirming a teardown: drop the lease so the
-    // scheduler knows to keep polling rather than wait for a push that is not
-    // coming.
-    if (mode === 'unsubscribe') {
-      // Clear the hub as well as the lease. Keeping it made the hourly sweep see
-      // "hub set, lease null" and re-subscribe within the hour, undoing the
-      // teardown the hub just confirmed.
-      db.db
-        .update(feeds)
-        .set({ websubLeaseUntil: null, websubHub: null })
-        .where(eq(feeds.id, feed.id))
-        .run()
-    }
-    // The only place a hub's verification becomes observable: a granted lease
-    // (websub_lease_until in the future) is proof this GET answered.
-    console.log('websub: verified', mode, JSON.stringify(feed.title), feed.feedUrl)
-    return new Response(challenge, {
-      status: 200,
-      headers: { 'content-type': 'text/plain', ...NO_STORE },
+    const answer = answerVerification({ handle: db, feed, params: url.searchParams })
+    // The challenge is echoed back verbatim, so this is served as a download
+    // and never as a document in this origin (W3C §8.2).
+    return new Response(answer.body, {
+      status: answer.status,
+      headers: { 'content-type': 'application/octet-stream', ...NO_STORE },
     })
   }
 
   if (request.method === 'POST') {
-    // The token is the only address this feed has; resolve it before reading
-    // anything a caller sent.
-    const feed = db.db.select().from(feeds).where(eq(feeds.websubToken, token)).get()
-    if (!feed) return new Response('unknown subscription', { status: 404, headers: NO_STORE })
-    // The payload is ignored (see below) but the signature covers it, so it is
-    // still read — capped at what we would fetch from the feed ourselves, and
-    // never buffered past that.
+    // The payload is ignored (see the module doc) but the signature covers it,
+    // so it is read — capped at what we would fetch from the feed ourselves.
     const bytes = await readCappedBytes(request.body, MAX_FEED_BYTES)
     if (bytes === null) return new Response('too large', { status: 413, headers: NO_STORE })
-    const raw = new TextDecoder().decode(bytes)
-    if (!verifySignature(feed.websubToken ?? '', raw, request.headers.get('x-hub-signature'))) {
-      console.warn('websub: notification rejected, bad signature', JSON.stringify(feed.title))
-      return new Response('bad signature', { status: 403, headers: NO_STORE })
+    const delivery = acceptDelivery({
+      feed,
+      signature: request.headers.get('x-hub-signature'),
+      body: bytes,
+    })
+    if (delivery.fetchNow) {
+      // Acknowledge first and ingest after: the 2xx means "received", not
+      // "processed" (W3C §7), and a hub that waits on our fetch retries it on
+      // every timeout. A failed fetch is not the hub's problem either — the
+      // poller catches whatever we missed.
+      void fetchAndIngest({ handle: db, feedId: feed.id }).catch((error) =>
+        console.error('websub: notification fetch failed', JSON.stringify(feed.title), error),
+      )
+      console.log('websub: notification', JSON.stringify(feed.title), `${bytes.byteLength}B`)
+    } else {
+      console.warn('websub: notification ignored, bad signature', JSON.stringify(feed.title))
     }
-    // The payload is ignored on purpose: hubs differ (full document vs bare
-    // ping) and the feed is the source of truth anyway. One fetch makes them
-    // all alike.
-    try {
-      await fetchAndIngest({ handle: db, feedId: feed.id })
-    } catch (error) {
-      // A failed fetch is not the hub's problem. A 2xx keeps the subscription
-      // alive and the poller catches whatever we missed — but say so, or a hub
-      // delivering into a broken ingest looks exactly like a hub not delivering.
-      console.error('websub: notification fetch failed', JSON.stringify(feed.title), error)
-      return new Response(null, { status: 200, headers: NO_STORE })
-    }
-    console.log('websub: notification', JSON.stringify(feed.title), `${raw.length}B`)
-    return new Response(null, { status: 200, headers: NO_STORE })
+    return new Response(null, { status: delivery.status, headers: NO_STORE })
   }
 
   return new Response('method not allowed', { status: 405, headers: NO_STORE })

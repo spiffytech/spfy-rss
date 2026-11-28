@@ -47,8 +47,8 @@ beforeAll(() => {
   ])
   const feedId = newFeedId(epochMs(NOW))
   handle.sqlite.run(
-    `INSERT INTO feeds (id, user_id, category_id, title, feed_url, websub_token, websub_hub, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO feeds (id, user_id, category_id, title, feed_url, websub_token, websub_secret, websub_hub, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       feedId,
       userId,
@@ -56,6 +56,7 @@ beforeAll(() => {
       'Blog',
       'https://example.com/feed',
       'websub-token',
+      'websub-secret',
       'https://hub.example/',
       NOW,
     ],
@@ -229,17 +230,20 @@ test('a WebSub notification is read against a cap, and only for a known token', 
       { user: null },
     )
 
-  // A token that matches no feed is refused before the body is read at all.
+  // A token that matches no feed is a subscription that is gone: a hub is told
+  // 410 so it stops delivering, where a verification gets 404.
   const unknown = await post('/api/websub/no-such-token', 'x'.repeat(1024))
-  expect(unknown?.status).toBe(404)
+  expect(unknown?.status).toBe(410)
 
   // The payload is ignored but the signature covers it, so it is read — never
   // past what we would fetch from the feed ourselves.
   const huge = await post('/api/websub/websub-token', 'x'.repeat(MAX_FEED_BYTES + 1))
   expect(huge?.status).toBe(413)
 
+  // A subscription made with a secret ignores anything it cannot verify — and
+  // still answers 2xx, which tells a forger nothing (W3C §7.1.2).
   const forged = await post('/api/websub/websub-token', 'payload', 'sha1=00')
-  expect(forged?.status).toBe(403)
+  expect(forged?.status).toBe(202)
 })
 
 test('machine-facing paths never become a page', async () => {

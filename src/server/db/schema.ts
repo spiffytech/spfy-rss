@@ -87,13 +87,23 @@ export const feeds = sqliteTable(
      *  floor from Retry-After / cache freshness (epoch-ms). */
     nextCheckAt: integer('next_check_at').$type<EpochMs>(),
     fetchAfterAt: integer('fetch_after_at').$type<EpochMs>(),
-    /** WebSub: the hub this feed advertises, and when our lease on it expires.
-     *  A feed with no hub simply has nulls and stays on polling. */
+    /** WebSub: the hub this feed advertises, the topic we subscribed with (the
+     *  feed's own `rel=self` URL, which need not be feed_url), and when our
+     *  lease on it expires. A feed with no hub simply has nulls and stays on
+     *  polling. */
     websubHub: text('websub_hub'),
+    websubTopic: text('websub_topic'),
     websubLeaseUntil: integer('websub_lease_until').$type<EpochMs>(),
     /** Unguessable per-feed token: /api/websub/<token> is the public callback.
-     *  Also the HMAC secret the hub signs notifications with. */
+     *  It addresses this subscription and nothing else. */
     websubToken: text('websub_token'),
+    /** The HMAC key, sent to the hub as `hub.secret` and never in a URL: the
+     *  hub signs its deliveries with it. Null on a plain-http hub, which must
+     *  not be handed a secret and so gets unsigned deliveries. */
+    websubSecret: text('websub_secret'),
+    /** The earliest time we talk to the hub again: after a refused subscribe,
+     *  or while one waits for the hub's verification. */
+    websubRetryAt: integer('websub_retry_at').$type<EpochMs>(),
     /** The last fetch/parse failure, cleared by the next successful ingest.
      *  Shown (with its timestamp and the error streak) on the feed's warning. */
     lastError: text('last_error'),

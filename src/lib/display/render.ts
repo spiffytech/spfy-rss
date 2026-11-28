@@ -23,15 +23,13 @@ import {
 import { usesAddImageTitle } from './rewrites'
 import { parseYouTubeUrl } from './youtube'
 
-const URL_ATTRS: Array<[string, string]> = [
-  ['a', 'href'],
-  ['img', 'src'],
-  ['video', 'src'],
-  ['video', 'poster'],
-  ['audio', 'src'],
-  ['source', 'srcset'],
-  ['blockquote', 'cite'],
-]
+/**
+ * Every URL-bearing attribute the policy allows: resolved against the feed base
+ * and protocol-gated. Derived from the policy table the sink reads, so the two
+ * cannot drift apart — and an attribute needs handling once, whatever element
+ * carries it.
+ */
+const URL_ATTRS = [...new Set(Object.values(POLICY).flatMap((p) => p.urlAttrs ?? []))]
 
 function resolveOrDrop(element: Element, attr: string, feedBaseUrl: string): void {
   const raw = element.getAttribute(attr)
@@ -129,7 +127,7 @@ function walk(node: Element, feedBaseUrl: string, addImageTitle: boolean): Eleme
     for (const attr of [...node.attributes]) {
       if (!allowed.includes(attr.name)) node.removeAttribute(attr.name)
     }
-    for (const [, attr] of URL_ATTRS) {
+    for (const attr of URL_ATTRS) {
       if (node.hasAttribute(attr)) resolveOrDrop(node, attr, feedBaseUrl)
     }
     // Non-http(s) link targets never survive.

@@ -51,7 +51,26 @@ const HOSTILE_HTML = [
   '<img class="blank-title" src="/blank-title.png" title="">',
   '<img src="javascript:alert(3)">',
   // xkcd's shape: the image title is the joke (Miniflux's add_image_title).
-  '<img src="https://imgs.xkcd.com/comics/standards.png" title="Alt text: the comic joke">',
+  '<img class="comic" src="https://imgs.xkcd.com/comics/standards.png" alt="Alt kept" title="Alt text: the comic joke">',
+  // A second joke without an alt: "no alt" is an empty alt, never invented.
+  '<img class="second-comic" src="https://imgs.xkcd.com/comics/other.png" title="Alt text: the second joke">',
+  // Whitespace and fragments: a blank href is dropped, a fragment is kept.
+  '<a class="spaced" href="   ">spaced</a>',
+  '<a class="fragment" href="#quote">frag</a>',
+  // A comma is part of a URL, not a candidate separator (that is srcset's job).
+  '<a class="commas" href="/a,b">commas</a>',
+  // A URL the parser refuses is left as written, not dropped or invented.
+  '<a class="broken" href="http://[">broken</a>',
+  // <base> would re-target every relative URL above — it never survives.
+  '<base href="https://evil.example/">',
+  '<picture><source class="squeezed" srcset="/small.png  1x"></picture>',
+  '<picture><source class="evil-only" srcset="javascript:alert(5)"></picture>',
+  // A title without an image is not a caption; a blank title is not a joke.
+  '<img class="no-src" title="Caption?">',
+  '<img class="spaced-title" src="/s.png" title="   ">',
+  // Non-YouTube embeds vanish; a YouTube one with no extras has no extras.
+  '<iframe src="https://vimeo.com/123"></iframe>',
+  '<iframe src="https://www.youtube.com/watch?v=AAAAAAAAAAA"></iframe>',
 ].join('')
 
 let server: ReturnType<typeof spawn> | undefined
@@ -108,7 +127,11 @@ beforeAll(async () => {
     const content =
       i === 50
         ? '<p>body</p><img src="https://example.com/x.png" title="Not a comic">'
-        : '<p>body</p>'
+        : i === 119
+          ? // The last row is where the sink-fallback tests scroll: it carries an
+            // image (embed hints) and live handler/script bait (sanitization).
+            '<p>body</p><img class="late-img" src="https://example.com/late.png"><b onclick="window.__fallbackXss=1">bold</b><script>window.__fallbackXss=2</script>'
+          : '<p>body</p>'
     insert.run(
       newEntryId(now),
       userId,
@@ -272,6 +295,19 @@ const restoreUnread = (): void => {
   const handle = openDatabase(fixtureDbPath)
   handle.sqlite.run("UPDATE entries SET status = 'unread'")
   handle.sqlite.close()
+}
+
+/** The fallback tests scroll the list to its last row; the scroll position is
+ *  persisted per view, so it must not outlive the test or the next one opens
+ *  the list at the bottom and windowing mounts only the tail. */
+const clearScrollMemory = async (view: Bun.WebView): Promise<void> => {
+  await view.evaluate(`
+    (() => {
+      sessionStorage.removeItem('mf-scroll')
+      sessionStorage.removeItem('mf-scroll:2')
+      return true
+    })()
+  `)
 }
 
 /** Open a feed's reading view. Replaces `navigate("/")`, which is now the home
@@ -478,7 +514,20 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
           videoDataEvil: content?.querySelector('.video')?.getAttribute('data-evil') ?? null,
           eagerLoading: content?.querySelector('.eager')?.getAttribute('loading') ?? null,
           figureCount: content?.querySelectorAll('figure').length ?? 0,
+          figureAlts: content ? Array.from(content.querySelectorAll('figure img')).map((i) => i.getAttribute('alt')) : null,
+          noSrcWrapped: !!(content && content.querySelector('img.no-src')?.closest('figure')),
+          spacedTitleWrapped: !!(content && content.querySelector('img.spaced-title')?.closest('figure')),
           iframeCount: content?.querySelectorAll('iframe').length ?? 0,
+          liteCount: content?.querySelectorAll('lite-youtube').length ?? 0,
+          liteSecondParams: content?.querySelectorAll('lite-youtube')[1]?.hasAttribute('params') ?? false,
+          liteSecondTitle: content?.querySelectorAll('lite-youtube')[1]?.hasAttribute('title') ?? false,
+          spacedHref: content?.querySelector('a.spaced')?.hasAttribute('href') ?? null,
+          fragmentHref: content?.querySelector('a.fragment')?.getAttribute('href') ?? null,
+          commaHref: content?.querySelector('a.commas')?.getAttribute('href') ?? null,
+          brokenHref: content?.querySelector('a.broken')?.getAttribute('href') ?? null,
+          baseCount: content?.querySelectorAll('base').length ?? 0,
+          squeezedSrcset: content?.querySelector('source.squeezed')?.getAttribute('srcset') ?? null,
+          evilOnlySrcset: content?.querySelector('source.evil-only')?.getAttribute('srcset') ?? null,
           warnEmoji: /\\u26A0\\uFE0F/.test(document.body.textContent ?? ''),
           warnBare: /\\u26A0(?!\\uFE0F)/.test(document.body.textContent ?? ''),
         }
@@ -535,7 +584,20 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
       videoDataEvil: string | null
       eagerLoading: string | null
       figureCount: number
+      figureAlts: (string | null)[] | null
+      noSrcWrapped: boolean
+      spacedTitleWrapped: boolean
       iframeCount: number
+      liteCount: number
+      liteSecondParams: boolean
+      liteSecondTitle: boolean
+      spacedHref: boolean | null
+      fragmentHref: string | null
+      commaHref: string | null
+      brokenHref: string | null
+      baseCount: number
+      squeezedSrcset: string | null
+      evilOnlySrcset: string | null
       warnEmoji: boolean
       warnBare: boolean
     }
@@ -636,8 +698,21 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
     expect(report.videoDir).toBe('ltr')
     expect(report.videoDataEvil).toBe(null)
     expect(report.eagerLoading).toBe('eager') // an explicit hint is never overwritten
-    expect(report.figureCount).toBe(1) // blank title is not a comic caption
+    expect(report.figureCount).toBe(2) // one figure per joke; a blank title is not one
+    expect(report.figureAlts).toEqual(['Alt kept', '']) // a real alt survives; no alt stays empty
+    expect(report.noSrcWrapped).toBe(false) // no image, no caption
+    expect(report.spacedTitleWrapped).toBe(false) // a blank title is not a joke
     expect(report.iframeCount).toBe(0) // the policy strips ordinary iframes
+    expect(report.liteCount).toBe(2) // only YouTube embeds become lite-youtube
+    expect(report.liteSecondParams).toBe(false) // no params in the URL, no attribute
+    expect(report.liteSecondTitle).toBe(false) // no title on the iframe, no attribute
+    expect(report.spacedHref).toBe(false) // a whitespace-only href is dropped
+    expect(report.fragmentHref).toBe('#quote') // in-page fragments are left as written
+    expect(report.commaHref).toBe('https://example.com/a,b') // a comma is part of a URL
+    expect(report.brokenHref).toBe('http://[') // an unparseable URL is kept as written
+    expect(report.baseCount).toBe(0) // <base> never re-targets the URLs above
+    expect(report.squeezedSrcset).toBe('https://example.com/small.png 1x') // whitespace normalized
+    expect(report.evilOnlySrcset).toBe(null) // nothing safe left, nothing left at all
     // fetch-error glyph: yellow ⚠️ (emoji presentation), never a bare/text ⚠ (renders red).
     expect(report.warnEmoji).toBe(true)
     expect(report.warnBare).toBe(false)
@@ -646,10 +721,140 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
   }
 }, 30_000)
 
+/**
+ * The sink has two fallbacks a healthy engine never reaches: the policy config
+ * being refused, and no `setHTML` at all. Each test breaks the engine on
+ * purpose after load, then scrolls the last row into view — windowing keeps
+ * off-screen rows unmounted, so that body is transformed and sunk through the
+ * fallback under test.
+ */
+it('display pipeline falls back to the engine default sanitizer when the policy config is refused', async () => {
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    restoreUnread()
+    await openFeedView(view)
+    await view.evaluate(`
+      (() => {
+        globalThis.Sanitizer = class Refused { constructor() { throw new Error('config refused') } }
+        return true
+      })()
+    `)
+    // Keep scrolling to the bottom until a row mounted after the override has
+    // been sunk: the second page appends after the first scroll, so one scroll
+    // is a race. The engine's DEFAULT sanitizer drops images outright, so it is
+    // the marker on the body — not an image inside it — that says which sink ran.
+    const raw = (await view.evaluate(
+      until(`
+      const el = document.querySelector('[data-testid="entry-scroll"]')
+      el.scrollTop = el.scrollHeight
+      const body = [...document.querySelectorAll('[data-entry-id]')]
+        .map((card) => card.querySelector('.reading'))
+        .find((b) => b && b.hasAttribute('data-sink-fallback'))
+      if (!body) return 0
+      return JSON.stringify({
+        fallback: body.getAttribute('data-sink-fallback'),
+        error: body.getAttribute('data-sink-error'),
+        length: body.innerHTML.length,
+        text: body.textContent.slice(0, 20),
+        hasScript: !!body.querySelector('script'),
+        hasOnclick: !!body.querySelector('[onclick]'),
+        xss: !!window.__fallbackXss,
+      })
+    `),
+    )) as string | 0
+    const report = JSON.parse(String(raw)) as {
+      fallback: string | null
+      error: string | null
+      length: number
+      text: string
+      hasScript: boolean
+      hasOnclick: boolean
+      xss: boolean
+    }
+
+    expect(report.fallback).toBe('') // the refusal is recorded, as an empty marker…
+    expect(report.error).toContain('config refused') // …with its reason
+    expect(report.length).toBeGreaterThan(0) // …and the body still lands
+    expect(report.text).toContain('body')
+    expect(report.hasScript).toBe(false) // the default sanitizer is still a sanitizer
+    expect(report.hasOnclick).toBe(false)
+    expect(report.xss).toBe(false)
+  } finally {
+    // The auto-read marks this test's scroll left in flight must land before
+    // the reset, or they arrive after it and re-read rows the next test needs.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    restoreUnread()
+    await clearScrollMemory(view)
+    await view.close()
+  }
+}, 30_000)
+
+it('display pipeline falls back to DOMPurify when the engine has no setHTML', async () => {
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    restoreUnread()
+    await openFeedView(view)
+    await view.evaluate(`
+      (() => {
+        delete Element.prototype.setHTML
+        return true
+      })()
+    `)
+    // The same polled scroll: the last row mounts once its page is appended.
+    const raw = (await view.evaluate(
+      until(`
+      const el = document.querySelector('[data-testid="entry-scroll"]')
+      el.scrollTop = el.scrollHeight
+      const img = document.querySelector('img.late-img')
+      if (!img) return 0
+      const body = img.closest('.reading')
+      return JSON.stringify({
+        sink: typeof Element.prototype.setHTML === 'function' ? 'setHTML' : 'dompurify',
+        fallback: body.getAttribute('data-sink-fallback'),
+        length: body.innerHTML.length,
+        hasScript: !!body.querySelector('script'),
+        hasOnclick: !!body.querySelector('[onclick]'),
+        imgLoading: body.querySelector('img')?.getAttribute('loading') ?? null,
+        xss: !!window.__fallbackXss,
+      })
+    `),
+    )) as string | 0
+    const report = JSON.parse(String(raw)) as {
+      sink: string
+      fallback: string | null
+      length: number
+      hasScript: boolean
+      hasOnclick: boolean
+      imgLoading: string | null
+      xss: boolean
+    }
+
+    expect(report.sink).toBe('dompurify') // this fallback really is the one under test
+    expect(report.fallback).toBeNull() // it records nothing: the output is the proof
+    expect(report.length).toBeGreaterThan(0)
+    expect(report.hasScript).toBe(false)
+    expect(report.hasOnclick).toBe(false)
+    expect(report.xss).toBe(false)
+    expect(report.imgLoading).toBe('lazy') // …and hints apply here too
+  } finally {
+    // The auto-read marks this test's scroll left in flight must land before
+    // the reset, or they arrive after it and re-read rows the next test needs.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    restoreUnread()
+    await clearScrollMemory(view)
+    await view.close()
+  }
+}, 30_000)
+
 it('reading behaviours: windowing, auto-read on scroll, and click semantics', async () => {
   const view = new Bun.WebView({ width: 1100, height: 800 })
   try {
     await signIn(view)
+    // Shared fixture: the row states are part of the assertions here, so start
+    // from "nothing read" rather than from whatever earlier tests left behind.
+    restoreUnread()
     await openFeedView(view)
 
     const readState = (i: number): string =>

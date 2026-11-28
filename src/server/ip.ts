@@ -164,6 +164,7 @@ export function isPublicAddress(ip: string): boolean {
 export function isFetchableAddress(ip: string, policy: AddressPolicy): boolean {
   const bytes = ipToBytes(ip)
   if (bytes === null) return false
+  if (policy === 'anything') return true
   if (!BLOCKED_NETS.some((net) => inNet(bytes, net))) return true
   return policy === 'loopback-too' && LOOPBACK_NETS.some((net) => inNet(bytes, net))
 }

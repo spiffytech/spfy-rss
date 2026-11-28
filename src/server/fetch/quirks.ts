@@ -238,7 +238,9 @@ export function chooseContent(candidates: {
   subtitle?: string | undefined
 }): string {
   const items = candidates.contentItems ?? []
-  const htmlItems = items.filter((c) => c.type === 'text/html')
+  // An empty HTML candidate must not win the pool: JSON items that carry only
+  // content_text (no content_html) would otherwise lose their body entirely.
+  const htmlItems = items.filter((c) => c.type === 'text/html' && (c.value ?? '') !== '')
   const pool = htmlItems.length > 0 ? htmlItems : items
   let content = ''
   for (const candidate of pool) {

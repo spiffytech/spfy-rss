@@ -169,13 +169,13 @@ function parseRss(parsed: unknown, feedUrl: string, now: number, jitter: () => n
     const dc = rec(item.dc)
     const itunes = rec(item.itunes)
     const googleplay = rec(item.googleplay)
-    const contentEncoded = str(rec(item.content).encoded)
 
     const guid = guidText(item.guid)
-    const rawUrl =
-      [str(rec(item.feedburner).origLink), str(item.link), firstAlternateLink(item.links)].find(
-        (u) => u !== '',
-      ) ?? ''
+    // feedsmith drops namespaced elements it does not model, so a
+    // `feedburner:origLink` never reaches this chain; honoring it later would
+    // also change the identity hash, which must stay byte-compatible with the
+    // imported corpus. Link, then the Atom-style alternate links.
+    const rawUrl = [str(item.link), firstAlternateLink(item.links)].find((u) => u !== '') ?? ''
     const resolved = resolveUrl(siteUrl, rawUrl)
     const enclosureUrl =
       arr(item.enclosures)
@@ -241,7 +241,7 @@ function parseRss(parsed: unknown, feedUrl: string, now: number, jitter: () => n
           str(rec(feed.googleplay).author),
           personName(rec(feed.itunes).owner),
           personName(feed.managingEditor),
-          str(feed.webMaster ?? feed.webmaster),
+          personName(feed.webMaster ?? feed.webmaster),
         ].find((v) => v !== '') ?? null,
       content,
       publishedAt: clampStoryDate(
@@ -322,7 +322,9 @@ function parseAtom(
       content,
       publishedAt: clampStoryDate(dateOf(entry.published ?? entry.updated), now, jitter),
       tags: arr(entry.categories)
-        .map((c) => (typeof c === 'string' ? c : str(rec(c).name)))
+        // Atom's category is the `term` attribute (feedsmith keeps its shape);
+        // RSS objects carry `name`. Read both, so neither format loses its tags.
+        .map((c) => (typeof c === 'string' ? c : str(rec(c).term) || str(rec(c).name)))
         .filter((t) => t !== ''),
     }
   })
@@ -356,8 +358,8 @@ function parseRdf(parsed: unknown, feedUrl: string, now: number, jitter: () => n
       content: chooseContent({
         contentItems: [
           {
-            type: textOf(item.content).includes('<') ? 'text/html' : 'text/plain',
-            value: textOf(item.content),
+            type: str(rec(item.content).encoded).includes('<') ? 'text/html' : 'text/plain',
+            value: str(rec(item.content).encoded),
           },
         ],
         summary: description,

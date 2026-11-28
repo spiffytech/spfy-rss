@@ -16,3 +16,16 @@ export function appDb(): ReaderHandle {
   }
   return handle
 }
+
+/**
+ * Close and forget the handle, so the next `appDb()` opens whatever
+ * `READER_DB_PATH` says now. A test file that wants its own database calls this
+ * before its first call (the singleton would otherwise outlive the file that
+ * created it), and so does a clean shutdown.
+ */
+export function resetAppDb(): void {
+  if (handle) {
+    handle.sqlite.close()
+    handle = null
+  }
+}

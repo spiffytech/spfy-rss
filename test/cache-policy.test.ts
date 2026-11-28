@@ -23,12 +23,15 @@ const { MAX_FEED_BYTES } = await import('../src/server/fetch/transport')
 const { BUILD_ID } = await import('../src/shared/build')
 const { signSession } = await import('../src/server/auth')
 const { openDatabase } = await import('../src/server/db')
+const { resetAppDb } = await import('../src/server/db-app')
 
 const NOW = 1_760_000_000_000
 let user: SessionUser
 let cookie = ''
 
 beforeAll(() => {
+  // Own database regardless of which test file loaded first.
+  resetAppDb()
   const handle = openDatabase(dbPath)
   const userId = newUserId(epochMs(NOW))
   user = { id: userId, username: 'spiffy' }

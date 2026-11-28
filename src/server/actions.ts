@@ -283,7 +283,7 @@ export const setPrefs = authed(
   },
 )
 
-const titleSchema = z.string().min(1).max(500)
+const titleSchema = z.string().trim().min(1).max(500)
 
 const folderFields = {
   categoryId: z.string().max(64).nullable().optional(),

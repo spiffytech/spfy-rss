@@ -209,7 +209,9 @@ it('dev mode: clicking through feeds navigates every time, with no page faults',
     // A diagnostic that dev escalates is reported through the console even when
     // it does not throw — catch those too, since each one is a bug in the app.
     const escalated = messages.filter((m) =>
-      /REACTIVITY_HALTED|SETTLED_CLEANUP_UNOWNED|INVALID_|UNTRACKED_READ_AFTER_AWAIT/.test(m),
+      /REACTIVITY_HALTED|SETTLED_CLEANUP_UNOWNED|INVALID_|UNTRACKED_READ_AFTER_AWAIT|PENDING_ASYNC_UNTRACKED_READ|STRICT_READ_UNTRACKED|NotReady/.test(
+        m,
+      ),
     )
     expect(escalated).toEqual([])
   } finally {

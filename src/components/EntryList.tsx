@@ -65,8 +65,9 @@ export const EntryList = () => {
           // Observe after the element is in the document: a ref runs before it
           // is attached, so looking up the scroll root here finds nothing and
           // the sentinel never intersects. A microtask is the smallest way to
-          // get past the attach; `onSettled` would create an effect inside the
-          // ref, which Solid 2.0.x rejects.
+          // get past the attach; a ref owns nothing, so Solid forbids creating
+          // an effect (`onSettled`) inside one. The returned cleanup tears the
+          // observer down with the element.
           let stop: (() => void) | undefined
           let cancelled = false
           queueMicrotask(() => {

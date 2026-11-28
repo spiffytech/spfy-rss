@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, onFlush, untrack } from 'solid-js'
+import { Show, createEffect, createSignal } from 'solid-js'
 
 import type { EntrySummary } from '../shared/types'
 import { READING_TIME_DISPLAY_MIN } from '../shared/prefs'
@@ -36,7 +36,7 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
   const link = () => (props.entry.url && safeUrlProtocol(props.entry.url) ? props.entry.url : null)
 
   const [mounted, setMounted] = createSignal(false)
-  const [contentEl, setContentEl] = createSignal<HTMLDivElement>()
+  let contentEl: HTMLDivElement | undefined
   let loaded = false
   let collapsing = false
 
@@ -44,23 +44,17 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
     () => showContent(),
     (show) => {
       if (show) {
-        // Mount after this flush. A ref that reads its row during the creation
-        // pass can run while the list's derive is being re-asked, and that read
-        // throws in Solid 2.0.x; deferring the body past the flush avoids it.
-        onFlush(() => {
-          if (showContent()) setMounted(true)
-        })
+        setMounted(true)
         return
       }
       // Collapse animates out, then unmounts (collapsed cards never keep bodies).
-      const el = contentEl()
       if (!mounted() || collapsing) return
-      if (isExpandedView() || !el) {
+      if (isExpandedView() || !contentEl) {
         setMounted(false)
         return
       }
       collapsing = true
-      animateHeight(el, 'auto', 0, () => {
+      animateHeight(contentEl, 'auto', 0, () => {
         collapsing = false
         setMounted(false)
       })
@@ -68,37 +62,34 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
   )
 
   /**
-   * Sink the body once its content is available.
+   * Sink the body, once.
    *
-   * The read happens in an effect's compute, not in the ref: a ref runs outside
-   * any tracking scope, so reading a row whose store is being re-asked throws
-   * PENDING_ASYNC_UNTRACKED_READ in Solid 2.0.x. An effect holds until the row
-   * has a value, then the apply writes it.
+   * The body arrived with the row, so there is nothing to wait for: the element
+   * appears with its text already in it. (It is still untrusted feed HTML, so it
+   * goes through the display pipeline rather than being rendered as markup.)
+   *
+   * Called from the container's ref rather than an effect on `mounted()`: the
+   * ref is the only moment the element is known to exist, and an effect keyed on
+   * the signal can run before the <Show> that creates it has rendered. A ref's
+   * reads are imperative (Solid 2.0.4): reading the row while its list's derive
+   * is re-asked serves the committed value instead of throwing NotReadyError.
    */
-  createEffect(
-    () => {
-      const el = contentEl()
-      if (!el || loaded || !mounted()) return null
-      const entry = props.entry
-      return {
-        el,
-        content: entry.content ?? '',
-        baseUrl: entry.feedBaseUrl ?? entry.url ?? 'https://invalid.invalid/',
-        url: entry.url,
-        expanded: isExpandedView(),
-      }
-    },
-    (payload) => {
-      if (!payload) return
-      loaded = true
-      sinkEntryContent(
-        payload.el,
-        transformEntryContent(payload.content, payload.baseUrl, payload.url),
-      )
-      // List-view expansion animates as the body appears.
-      if (!payload.expanded) animateHeight(payload.el, 0, 'auto', () => {})
-    },
-  )
+  const sinkBody = (element: HTMLDivElement): void => {
+    contentEl = element
+    if (loaded) return
+    loaded = true
+    const entry = props.entry
+    sinkEntryContent(
+      element,
+      transformEntryContent(
+        entry.content,
+        entry.feedBaseUrl ?? entry.url ?? 'https://invalid.invalid/',
+        entry.url,
+      ),
+    )
+    // List-view expansion animates as the body appears.
+    if (!isExpandedView()) animateHeight(element, 0, 'auto', () => {})
+  }
 
   const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
   const DURATION = 150
@@ -161,10 +152,9 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
       id={`entry-${props.entry.id}`}
       data-entry-id={props.entry.id}
       ref={(element) => {
-        // A ref runs once per element, outside any tracking scope: the id is a
-        // one-shot argument here, not a dependency of this element.
-        const entryId = untrack(() => props.entry.id)
-        return trackCard(element, entryId)
+        // A ref runs once per element, untracked: the id is a one-shot argument
+        // here, not a dependency of this element.
+        return trackCard(element, props.entry.id)
       }}
       class={[
         'msgFrame relative px-3 py-2.5 border-b border-gray-200',
@@ -237,7 +227,7 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
 
         <Show when={mounted()}>
           <div
-            ref={setContentEl}
+            ref={sinkBody}
             class={[
               'reading text-base mt-4 [&_blockquote]:my-4 [&_blockquote]:border-l-4 [&_blockquote]:border-gray-200 [&_blockquote]:pl-4 [&_blockquote]:text-gray-500 [&_blockquote]:italic [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-4 [&_ul]:space-y-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-4 [&_ol]:space-y-1 [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_h4]:text-base [&_h5]:text-sm [&_h6]:text-xs [&_h1]:font-bold [&_h2]:font-bold [&_h3]:font-semibold [&_h4]:font-semibold [&_h5]:font-semibold [&_h6]:font-semibold [&_h1]:mt-6 [&_h1]:mb-3 [&_h2]:mt-5 [&_h2]:mb-2 [&_h3]:mt-4 [&_h3]:mb-1 [&_h4]:mt-3 [&_h4]:mb-1 [&_h5]:mt-3 [&_h5]:mb-1 [&_h6]:mt-3 [&_h6]:mb-1 [&_code]:bg-black/5 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:text-[0.9em] [&_table]:w-full [&_table]:border-collapse [&_table]:my-4 [&_table]:text-sm [&_th]:border [&_th]:border-gray-200 [&_th]:px-2 [&_th]:py-1 [&_th]:bg-black/5 [&_td]:border [&_td]:border-gray-200 [&_td]:px-2 [&_td]:py-1 [&_figure]:my-4 [&_figcaption]:text-sm [&_figcaption]:text-gray-500 [&_figcaption]:mt-1',
               !unread() && 'reading-read',

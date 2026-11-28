@@ -165,6 +165,11 @@ Non-obvious tooling facts (all learned the hard way):
   sees the test process, not Chrome, and would mark nearly every mutant NoCoverage. The inline
   script in `src/Document.tsx` passes the active mutant ID to the browser only when Stryker sets
   it; removing that bridge makes mutants survive falsely.
+- A mutation report only tells the truth about the mutants that run executed. `-m/--mutate` is a
+  **comma list** (`--mutate 'a,b'`), not a repeatable flag: a second flag replaces the first. And
+  under incremental a scoped run's report still lists every other file, filled from the
+  incremental report — rows that read exactly like fresh results. Score with full runs; if a
+  scoped run is ever genuinely needed, add `--no-incremental` to that command.
 
 One package lives at the repository root: `bun run dev` boots the reader, reading
 `data/reader.sqlite` (or `READER_DB_PATH`). `dev` runs two processes: Vite (the web

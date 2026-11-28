@@ -1,14 +1,14 @@
 import { describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { openDatabase } from '../src/server/db'
 import { loadFromDump } from '../src/server/import/load'
 import { verifyImport } from '../src/server/import/verify'
-import { entries, feeds, userPrefs, users } from '../src/server/db/schema'
-import { epochMs } from '../src/shared/ids'
+import { categories, entries, feedIcons, feeds, userPrefs, users } from '../src/server/db/schema'
+import { epochMs, idTimestamp } from '../src/shared/ids'
 
 const b64 = (bytes: number[]) => ({
   $bytes: Buffer.from(Uint8Array.from(bytes)).toString('base64'),
@@ -260,5 +260,245 @@ describe('verification gate boundaries', () => {
     expect(drifted.perFeedMismatches).toHaveLength(1)
     expect(drifted.perFeedMismatches[0]!.source).toBe(3)
     expect(drifted.perFeedMismatches[0]!.db).toBe(2)
+  })
+})
+
+/** Open-descriptor count, for leak checks. null where /proc is unavailable. */
+function openFdCount(): number | null {
+  try {
+    return readdirSync('/proc/self/fd').length
+  } catch {
+    return null
+  }
+}
+
+describe('import load boundaries', () => {
+  test('a dump with missing table files loads what it has', () => {
+    const handle = openDatabase(':memory:')
+    const dumpDir = mkdtempSync(join(tmpdir(), 'import-sparse-'))
+    writeDump(dumpDir, { users: [{ id: 1, username: 'solo', created_at: 1000 }] })
+    const report = loadFromDump({ handle, dumpDir, now: 9999 })
+    expect(report.users).toBe(1)
+    expect(report.entries).toBe(0)
+    expect(report.skipped).toEqual({ orphanEntries: 0, orphanTombstones: 0, orphanPrefs: 0 })
+  })
+
+  test('rows without optional columns land with defaults and clock-seeded ids', () => {
+    const handle = openDatabase(':memory:')
+    const dumpDir = mkdtempSync(join(tmpdir(), 'import-bare-'))
+    writeDump(dumpDir, {
+      users: [
+        { id: 1, username: 'bare' }, // no created_at: the run clock seeds its times
+        { id: 2, username: 'stamped', created_at: 1000 },
+      ],
+      categories: [{ id: 10, user_id: 1, title: 'C' }],
+      feeds: [{ id: 100, user_id: 1, category_id: 10, title: 'F', feed_url: 'u' }],
+      entries: [{ id: 1000, user_id: 1, feed_id: 100, hash: 'h', published_at: 500 }],
+      entry_tombstones: [{ feed_id: 100, hash: 'ht' }],
+    })
+    loadFromDump({ handle, dumpDir, now: 9999 })
+
+    const allUsers = handle.db.select().from(users).all()
+    const bare = allUsers.find((u) => u.username === 'bare')!
+    expect(bare.createdAt).toBe(epochMs(9999))
+    expect(idTimestamp(bare.id)).toBe(epochMs(9999))
+    expect(bare.passwordHash).toBe('')
+    const stamped = allUsers.find((u) => u.username === 'stamped')!
+    expect(stamped.createdAt).toBe(epochMs(1000))
+    expect(idTimestamp(stamped.id)).toBe(epochMs(1000))
+
+    const category = handle.db.select().from(categories).all()[0]!
+    expect(category.createdAt).toBe(epochMs(9999))
+    expect(idTimestamp(category.id)).toBe(epochMs(9999))
+
+    const feed = handle.db.select().from(feeds).all()[0]!
+    expect(feed.createdAt).toBe(epochMs(9999))
+    expect(idTimestamp(feed.id)).toBe(epochMs(9999))
+    expect(feed.siteUrl).toBeNull()
+    expect(feed.etagHeader).toBeNull()
+    expect(feed.lastModifiedHeader).toBeNull()
+    expect(feed.checkedAt).toBeNull()
+    expect(feed.parsingErrorCount).toBe(0)
+
+    const allEntries = handle.db.select().from(entries).all()
+    const entry = allEntries.find((e) => e.hash === 'h')!
+    expect(entry.title).toBe('')
+    expect(entry.url).toBeNull()
+    expect(entry.author).toBeNull()
+    expect(entry.content).toBe('')
+    expect(entry.createdAt).toBe(epochMs(500))
+    expect(entry.changedAt).toBe(epochMs(500))
+    expect(entry.status).toBe('unread')
+    expect(entry.starred).toBe(false)
+    expect(entry.readingTime).toBe(0)
+    expect(entry.tags).toEqual([])
+    expect(idTimestamp(entry.id)).toBe(epochMs(500))
+
+    const stub = allEntries.find((e) => e.hash === 'ht')!
+    expect(stub.status).toBe('removed')
+    expect(stub.tags).toEqual([])
+    expect(stub.publishedAt).toBe(epochMs(9999)) // no deleted_at: the run clock seeds it
+  })
+
+  test('explicit values are kept verbatim', () => {
+    const { handle, dumpDir, prefsDbPath } = setup()
+    loadFromDump({ handle, dumpDir, prefsDbPath, now: 9999 })
+
+    const feed = handle.db.select().from(feeds).all()[0]!
+    expect(feed.siteUrl).toBe('https://a.example')
+    expect(feed.lastModifiedHeader).toBe('Thu, 01 Jan 2026 00:00:00 GMT')
+    expect(feed.parsingErrorCount).toBe(2)
+    expect(idTimestamp(feed.id)).toBe(epochMs(3000))
+
+    const allEntries = handle.db.select().from(entries).all()
+    const one = allEntries.find((e) => e.hash === 'h1')!
+    expect(one.title).toBe('One')
+    expect(one.url).toBe('https://a.example/1')
+    expect(one.author).toBe('au')
+    expect(one.content).toBe('<p>one</p>')
+    expect(one.createdAt).toBe(epochMs(4001))
+    expect(one.changedAt).toBe(epochMs(4002))
+    expect(one.starred).toBe(true)
+    expect(one.readingTime).toBe(3)
+    expect(one.tags).toEqual(['x'])
+    expect(allEntries.find((e) => e.hash === 'h2')!.starred).toBe(false)
+  })
+
+  test('rows pointing at nothing are skipped, not inserted broken', () => {
+    const handle = openDatabase(':memory:')
+    const dumpDir = mkdtempSync(join(tmpdir(), 'import-orphans-'))
+    writeDump(dumpDir, {
+      users: [{ id: 1, username: 'u', created_at: 1000 }],
+      categories: [
+        { id: 10, user_id: 1, title: 'ok', created_at: 1 },
+        { id: 11, user_id: 999, title: 'ghost', created_at: 2 },
+      ],
+      feeds: [
+        { id: 100, user_id: 1, category_id: 10, title: 'f', feed_url: 'x', created_at: 3 },
+        { id: 101, user_id: 1, category_id: 999, title: 'badcat', feed_url: 'y', created_at: 4 },
+      ],
+      feed_icons: [{ feed_id: 100, icon_id: 999 }],
+    })
+    const report = loadFromDump({ handle, dumpDir, now: 9999 })
+    expect(report.categories).toBe(1)
+    expect(report.feeds).toBe(1)
+    expect(report.feedIcons).toBe(0)
+    expect(
+      handle.db
+        .select()
+        .from(categories)
+        .all()
+        .map((c) => c.title),
+    ).toEqual(['ok'])
+    expect(
+      handle.db
+        .select()
+        .from(feeds)
+        .all()
+        .map((f) => f.title),
+    ).toEqual(['f'])
+  })
+
+  test('a second run attaches new rows to the ids of matched rows', () => {
+    const handle = openDatabase(':memory:')
+    const dumpDir = mkdtempSync(join(tmpdir(), 'import-attach-'))
+    const base = {
+      users: [{ id: 1, username: 'u', created_at: 1000 }],
+      categories: [{ id: 10, user_id: 1, title: 'c1', created_at: 1 }],
+      feeds: [{ id: 100, user_id: 1, category_id: 10, title: 'f1', feed_url: 'x', created_at: 2 }],
+      icons: [{ id: 7, mime_type: 'image/png', content: b64([1, 2, 3]) }],
+    }
+    writeDump(dumpDir, base)
+    loadFromDump({ handle, dumpDir, now: 9999 })
+
+    // The same rows again, plus new ones that hang off them.
+    writeDump(dumpDir, {
+      ...base,
+      categories: [...base.categories, { id: 11, user_id: 1, title: 'c2', created_at: 3 }],
+      feeds: [
+        ...base.feeds,
+        { id: 101, user_id: 1, category_id: 10, title: 'f2', feed_url: 'y', created_at: 4 },
+      ],
+      entries: [{ id: 1000, user_id: 555, feed_id: 100, hash: 'h-new', published_at: 7000 }],
+      feed_icons: [{ feed_id: 100, icon_id: 7 }],
+    })
+    const report = loadFromDump({ handle, dumpDir, now: 12345 })
+
+    expect(report.users).toBe(0)
+    expect(report.categories).toBe(1) // new, under the matched user
+    expect(report.feeds).toBe(1) // new, in the matched category
+    expect(report.entries).toBe(1) // new, in the matched feed
+    expect(report.icons).toBe(0)
+    expect(report.feedIcons).toBe(1) // new link, on the matched icon
+
+    const user = handle.db.select().from(users).all()[0]!
+    const cats = handle.db.select().from(categories).all()
+    const feedsAll = handle.db.select().from(feeds).all()
+    expect(cats.find((c) => c.title === 'c2')!.userId).toBe(user.id)
+    expect(feedsAll.find((f) => f.title === 'f2')!.categoryId).toBe(
+      cats.find((c) => c.title === 'c1')!.id,
+    )
+    // An entry whose MF user is unknown still belongs to the feed's owner.
+    const entry = handle.db.select().from(entries).all()[0]!
+    expect(entry.userId).toBe(user.id)
+    expect(entry.feedId).toBe(feedsAll.find((f) => f.title === 'f1')!.id)
+    expect(handle.db.select().from(feedIcons).all()).toHaveLength(1)
+  })
+
+  test('a no-op re-run reports zeroes, not the dump size', () => {
+    const { handle, dumpDir, prefsDbPath } = setup()
+    loadFromDump({ handle, dumpDir, prefsDbPath, now: 9999 })
+    const report = loadFromDump({ handle, dumpDir, prefsDbPath, now: 12345 })
+    expect(report).toEqual({
+      users: 0,
+      categories: 0,
+      feeds: 0,
+      entries: 0,
+      stubs: 0,
+      icons: 0,
+      feedIcons: 0,
+      prefs: 0,
+      skipped: { orphanEntries: 1, orphanTombstones: 1, orphanPrefs: 1 },
+    })
+  })
+
+  test('prefs from an unknown user are counted as skipped', () => {
+    const handle = openDatabase(':memory:')
+    const dumpDir = mkdtempSync(join(tmpdir(), 'import-prefuser-'))
+    writeDump(dumpDir, { users: [{ id: 1, username: 'u', created_at: 1000 }] })
+    const prefsDbPath = join(mkdtempSync(join(tmpdir(), 'import-prefs-')), 'prefs.sqlite')
+    const prefsDb = new Database(prefsDbPath, { create: true })
+    prefsDb.run(
+      'CREATE TABLE user_prefs (user_id INTEGER NOT NULL, scope TEXT NOT NULL, prefs TEXT NOT NULL)',
+    )
+    prefsDb.run("INSERT INTO user_prefs VALUES (999, 'user', '{}')")
+    prefsDb.close()
+
+    const report = loadFromDump({ handle, dumpDir, prefsDbPath, now: 9999 })
+    expect(report.prefs).toBe(0)
+    expect(report.skipped.orphanPrefs).toBe(1)
+  })
+
+  test('a missing prefs side-DB is not an error', () => {
+    const { handle, dumpDir } = setup()
+    expect(() => loadFromDump({ handle, dumpDir, now: 9999 })).not.toThrow()
+    expect(() =>
+      loadFromDump({ handle, dumpDir, prefsDbPath: join(dumpDir, 'nope.sqlite'), now: 9999 }),
+    ).not.toThrow()
+  })
+
+  test('a failed prefs read leaves no handle open', () => {
+    const handle = openDatabase(':memory:')
+    const dumpDir = mkdtempSync(join(tmpdir(), 'import-prefsfail-'))
+    writeDump(dumpDir, { users: [{ id: 1, username: 'u', created_at: 1000 }] })
+    const prefsDbPath = join(mkdtempSync(join(tmpdir(), 'import-prefs-')), 'prefs.sqlite')
+    const prefsDb = new Database(prefsDbPath, { create: true })
+    prefsDb.run('CREATE TABLE unrelated (x)') // no user_prefs: the read must fail
+    prefsDb.close()
+
+    const before = openFdCount()
+    expect(() => loadFromDump({ handle, dumpDir, prefsDbPath, now: 9999 })).toThrow()
+    // The leak is only observable through /proc; there is no portable fd count.
+    if (before !== null) expect(openFdCount()).toBe(before)
   })
 })

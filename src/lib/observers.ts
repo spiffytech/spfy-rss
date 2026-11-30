@@ -66,9 +66,12 @@ export const watchScroll = (r: Reader): (() => void) => {
   const onScroll = (): void => {
     const container = scrollContainer()
     if (!container) return
-    // A scroll landing at scrollTop 0 is our own programmatic reset when a fresh
-    // list replaces the old one — not user intent. Without this, opening a feed
-    // arms the auto-read pass and marks its first entry read.
+    // A scroll landing at scrollTop 0 is our own programmatic reset — a fresh
+    // list replacing the old one, or a reshaped window — not user intent.
+    // `scrollListToTop` already disarms the pass; this catches the clamp the
+    // browser performs when a list shrinks under a deep position while that
+    // reset is still settling. Without it, opening a feed armed the auto-read
+    // pass and marked its first entry read.
     if (container.scrollTop === 0) return
     r.setSession((draft) => {
       draft.userHasScrolled = true

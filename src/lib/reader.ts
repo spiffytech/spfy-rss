@@ -38,6 +38,7 @@ import {
   DEFAULT_SORT,
   DEFAULT_VIEW_MODE,
   type FeedPrefs,
+  type UserPrefs,
 } from '../shared/prefs'
 import type { EntrySummary, FeedPanelResult, ViewCursor } from '../shared/types'
 import { compareTitlesCI, computeUnreadCount } from '../shared/util'
@@ -140,6 +141,32 @@ export const describeWriteFailure = (
 
 /** The RPC boundary takes JSON: hand it plain data, never a store proxy. */
 const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+
+/**
+ * Feed prefs that change which rows a window contains.
+ *
+ * A window is a projection over the filter the server resolved (this feed's
+ * saved sort and read-items prefs). The derive only starts over for a new view,
+ * generation or mode, so a pref that reshapes the rows has to make one of those
+ * change — otherwise the control's label and the list disagree, with no request
+ * made and nothing to notice.
+ *
+ * This list is the stand-in for keying a window on the resolved view itself. Do
+ * that instead when one of these becomes true:
+ *
+ *  - a third pref changes which rows a window holds;
+ *  - a sort or read-items default moves to the account, because it reshapes
+ *    every feed at once from somewhere that is not `savePrefs`;
+ *  - a pref changed in another tab starts to matter: a poll refreshes the panel,
+ *    the control's label moves, and the list stays in the old order.
+ *
+ * The rekey is one comparison — the intent from `resolveViewFilter(filter(),
+ * panel.feedPrefs)` against what the server answered (it already answers with
+ * `filter: resolved`) — but it needs a write barrier: without one the optimistic
+ * panel write resets the window before the pref is persisted, and the window
+ * settles on the old order for good.
+ */
+const WINDOW_FEED_PREFS: ReadonlySet<keyof FeedPrefs> = new Set(['sort', 'hideReadItems'])
 
 export const createReader = (filter: () => EntriesFilter) => {
   // A fresh document reached by back/forward starts in the read mode; an
@@ -902,7 +929,68 @@ export const createReader = (filter: () => EntriesFilter) => {
   // reset writes the projection's own inputs.
   createEffect(viewKey, () => startFreshView(false))
 
+  /**
+   * Put the pane back on the first row without pretending the reader scrolled.
+   *
+   * Every list reset ends here. The scroll pass only runs for a reader who has
+   * scrolled (`session.userHasScrolled`), so clearing that *before* the pane
+   * moves is what keeps a jump from marking rows read — including the clamp the
+   * browser performs when a list shrinks under a deep position.
+   */
+  const scrollListToTop = (): void => {
+    setSession((draft) => {
+      draft.userHasScrolled = false
+      draft.navStarted = false
+    })
+    scrollRoot()?.scrollTo({ top: 0 })
+  }
+
+  /**
+   * Re-open the current view in place: a tap on the sidebar entry you are
+   * already on, a feed whose URL just changed, or a pref that reshaped the rows
+   * (see `savePrefs`).
+   *
+   * This is the same reset a fresh navigation does (read rows leave the screen,
+   * arrivals show up), not merely a re-read: the generation bump is what makes
+   * the derive fetch again, and what the page watches to land at the top.
+   */
+  const reloadList = (): void => {
+    startFreshView(true, true)
+    refresh(page)
+  }
+
   // ---- writes that change the view ----
+
+  /**
+   * Persist one preference change and keep the panel in step.
+   *
+   * The optimistic write goes first so the control answers at once. The window
+   * reset goes *after* the write, never before: the re-read resolves the pref on
+   * the server and would otherwise fetch the old order under the new label.
+   */
+  const savePrefs = (
+    feedId: FeedId | null,
+    patch: Partial<FeedPrefs> | Partial<UserPrefs>,
+    what: string,
+  ): void => {
+    void runWrite(what, () =>
+      action(function* () {
+        setPanel((draft) => {
+          if (feedId === null) draft.userPrefs = { ...draft.userPrefs, ...patch }
+          else draft.feedPrefs[feedId] = { ...draft.feedPrefs[feedId], ...patch }
+        })
+        yield api.setPrefs(feedId, patch)
+        // Re-produce the prefs, or the optimistic write above is discarded at
+        // commit and the control snaps back.
+        refresh(panel)
+        if (
+          feedId !== null &&
+          Object.keys(patch).some((key) => WINDOW_FEED_PREFS.has(key as keyof FeedPrefs))
+        )
+          reloadList()
+      })(),
+    )
+  }
 
   const setViewMode = (viewMode: 'expanded' | 'list'): void => {
     setSession((draft) => {
@@ -910,87 +998,35 @@ export const createReader = (filter: () => EntriesFilter) => {
     })
     const feedId = currentFeedId()
     if (!feedId) return
-    void runWrite('save that preference', () =>
-      action(function* () {
-        setPanel((draft) => {
-          draft.feedPrefs[feedId] = { ...draft.feedPrefs[feedId], viewMode }
-        })
-        yield api.setPrefs(feedId, { viewMode })
-        // Re-produce the prefs, or the optimistic write above is discarded at
-        // commit and the control snaps back.
-        refresh(panel)
-      })(),
-    )
+    // Presentation only: the rows are the same ones, so the window stands.
+    savePrefs(feedId, { viewMode }, 'save that preference')
   }
 
   const setSort = (sort: 'oldest' | 'newest'): void => {
     const feedId = currentFeedId()
     if (!feedId) return
-    void runWrite('save that sort order', () =>
-      action(function* () {
-        setPanel((draft) => {
-          draft.feedPrefs[feedId] = { ...draft.feedPrefs[feedId], sort }
-        })
-        yield api.setPrefs(feedId, { sort })
-        refresh(panel)
-        refresh(page)
-      })(),
-    )
+    savePrefs(feedId, { sort }, 'save that sort order')
   }
 
   const setHideReadItems = (hideReadItems: boolean): void => {
     const feedId = currentFeedId()
     if (!feedId) return
-    void runWrite('save that preference', () =>
-      action(function* () {
-        setPanel((draft) => {
-          draft.feedPrefs[feedId] = { ...draft.feedPrefs[feedId], hideReadItems }
-        })
-        yield api.setPrefs(feedId, { hideReadItems })
-        refresh(panel)
-        refresh(page)
-      })(),
-    )
+    savePrefs(feedId, { hideReadItems }, 'save that preference')
   }
 
   const toggleHideEmptyFeeds = (): void => {
     const next = !(panel.userPrefs.hideEmptyFeeds ?? DEFAULT_HIDE_EMPTY_FEEDS)
-    void runWrite('save that preference', () =>
-      action(function* () {
-        setPanel((draft) => {
-          draft.userPrefs = { ...draft.userPrefs, hideEmptyFeeds: next }
-        })
-        yield api.setPrefs(null, { hideEmptyFeeds: next })
-        refresh(panel)
-      })(),
-    )
+    savePrefs(null, { hideEmptyFeeds: next }, 'save that preference')
   }
 
   const toggleAutoRead = (feedId: FeedId): void => {
     const list = panel.userPrefs.disabledAutoReadFeeds ?? []
     const next = list.includes(feedId) ? list.filter((id) => id !== feedId) : [...list, feedId]
-    void runWrite('save that preference', () =>
-      action(function* () {
-        setPanel((draft) => {
-          draft.userPrefs = { ...draft.userPrefs, disabledAutoReadFeeds: next }
-        })
-        yield api.setPrefs(null, { disabledAutoReadFeeds: next })
-        refresh(panel)
-      })(),
-    )
+    savePrefs(null, { disabledAutoReadFeeds: next }, 'save that preference')
   }
 
   const toggleFavorite = (feedId: FeedId): void => {
-    const next = !isFavorite(feedId)
-    void runWrite('save that preference', () =>
-      action(function* () {
-        setPanel((draft) => {
-          draft.feedPrefs[feedId] = { ...draft.feedPrefs[feedId], favorite: next }
-        })
-        yield api.setPrefs(feedId, { favorite: next })
-        refresh(panel)
-      })(),
-    )
+    savePrefs(feedId, { favorite: !isFavorite(feedId) }, 'save that preference')
   }
 
   const openAddFeed = (): void => {
@@ -1069,18 +1105,6 @@ export const createReader = (filter: () => EntriesFilter) => {
 
   const refreshPanel = (): void => {
     refresh(panel)
-  }
-
-  /**
-   * Re-open the current view in place: a tap on the sidebar entry you are
-   * already on, or a feed whose URL just changed.
-   *
-   * This is the same reset a fresh navigation does (read rows leave the screen,
-   * arrivals show up), not merely a re-read.
-   */
-  const reloadList = (): void => {
-    startFreshView(true, true)
-    refresh(page)
   }
 
   /**
@@ -1274,6 +1298,7 @@ export const createReader = (filter: () => EntriesFilter) => {
     ensureEntry,
     refreshPanel,
     reloadList,
+    scrollListToTop,
     setReadMode,
     setViewMode,
     setSort,

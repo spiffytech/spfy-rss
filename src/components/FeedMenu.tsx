@@ -331,7 +331,7 @@ export const FeedMenu = () => {
               View: {viewMode()}
             </button>
             <Show when={isFeedView() && !searchActive() && unreadMode()}>
-              <button type="button" class="menu-row" onClick={onSort}>
+              <button type="button" class="menu-row" data-testid="feed-menu-sort" onClick={onSort}>
                 Sort: {r.sortOrder() === 'oldest' ? 'oldest first' : 'newest first'}
               </button>
             </Show>
@@ -368,6 +368,7 @@ export const FeedMenu = () => {
               <button
                 type="button"
                 class={['menu-row', { [TOGGLE_ON]: r.hidesReadItems() }]}
+                data-testid="feed-menu-read-items"
                 aria-pressed={r.hidesReadItems() ? 'true' : 'false'}
                 onClick={onHideReadItems}
               >

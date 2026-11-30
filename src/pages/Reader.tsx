@@ -52,8 +52,6 @@ export const ReaderPage = () => {
   /** A URL with no identity filter is the home page. */
   const hasView = (): boolean => sharedHasView(filter())
 
-  let scrollEl: HTMLDivElement | undefined
-
   // First paint and teardown. `onSettled` is Solid 2's onMount: it runs after
   // the initial reactive settle, and the function it returns is the cleanup.
   onSettled(() => {
@@ -119,9 +117,14 @@ export const ReaderPage = () => {
     },
   )
 
-  // The list is replaced in exactly two cases, and both mean "start at the top":
-  // you opened a different view, or you asked for a refresh (`listGen`). Keyed on
+  // The list is replaced in exactly three cases, and all three mean "start at
+  // the top": you opened a different view, the view was re-read (`listGen`,
+  // which includes a pref that reshaped the rows), or the mode changed. Keyed on
   // those, not on a separate counter — the events are the state.
+  //
+  // The reset is `scrollListToTop`, not a bare `scrollTop = 0`: a programmatic
+  // move must not arm the scroll pass, or landing at the top would mark rows
+  // read on the way.
   //
   // The first apply only seeds the baseline: Solid runs it once on creation, and
   // a mount must not reset, or it overwrites the position the browser (or
@@ -143,7 +146,7 @@ export const ReaderPage = () => {
       lastViewKey = key
       lastGen = gen
       lastMode = mode
-      if (scrollEl) scrollEl.scrollTop = 0
+      r.scrollListToTop()
     },
   )
 
@@ -313,13 +316,7 @@ export const ReaderPage = () => {
                   <span class="text-xs text-gray-500">Recently read</span>
                 </div>
               </Show>
-              <div
-                ref={(element) => {
-                  scrollEl = element
-                }}
-                class="overflow-y-auto min-h-0 flex-1"
-                data-testid="entry-scroll"
-              >
+              <div class="overflow-y-auto min-h-0 flex-1" data-testid="entry-scroll">
                 {/* No identity filter means no view: the home page is a set of links,
                 not a list of entries. Everything below it in this component only
                 makes sense once a feed, category, section or search is chosen. */}

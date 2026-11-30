@@ -2555,6 +2555,41 @@ const fixtureEntryCount = (): number => {
   return n
 }
 
+/** How many rows in the fixture feed carry a read mark. */
+const fixtureReadCount = (): number => {
+  const handle = openDatabase(fixtureDbPath)
+  const n = (
+    handle.sqlite
+      .query('SELECT count(*) AS n FROM entries WHERE feed_id = ? AND read_at IS NOT NULL')
+      .get(fixtureFeedId()) as { n: number }
+  ).n
+  handle.sqlite.close()
+  return n
+}
+
+/** The row a window opens on, in the order the server resolves (`published_at`, `id`). */
+const fixtureEdgeEntryId = (edge: 'oldest' | 'newest'): string => {
+  const handle = openDatabase(fixtureDbPath)
+  const row = handle.sqlite
+    .query(
+      `SELECT id FROM entries WHERE feed_id = ? ORDER BY published_at ${edge === 'oldest' ? 'ASC' : 'DESC'}, id ${edge === 'oldest' ? 'ASC' : 'DESC'} LIMIT 1`,
+    )
+    .get(fixtureFeedId()) as { id: string }
+  handle.sqlite.close()
+  return row.id
+}
+
+/** Wait for a mark-read write to reach the database (the suite polls from Bun). */
+const waitForReadCount = async (atLeast: number, timeoutMs = 5_000): Promise<number> => {
+  const deadline = Date.now() + timeoutMs
+  let n = fixtureReadCount()
+  while (n < atLeast && Date.now() < deadline) {
+    await Bun.sleep(100)
+    n = fixtureReadCount()
+  }
+  return n
+}
+
 /**
  * Scroll until the window holds every row — the precondition for a tail append.
  *
@@ -2635,6 +2670,126 @@ it('tapping the active feed re-opens the view, so read rows leave the screen', a
       rows: document.querySelectorAll('[data-entry-id]').length,
     })`)) as { search: string; top: number; rows: number }
     expect(after.search).toBe(`?feed=${feedId}`) // in place, not a navigation
+    expect(after.top).toBe(0)
+    expect(after.rows).toBeGreaterThan(0)
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
+it('switching the sort re-reads the window at the top and marks nothing read', async () => {
+  // The sort row used to change only its own label. A window is a projection
+  // over the prefs the server resolved into the filter, and the derive starts
+  // over only for a new view, generation or mode — so nothing was ever asked
+  // for. It now re-reads, which means the reader also has to land at the top:
+  // the new order is not the list they were in.
+  //
+  // Careful part: that jump is programmatic. If it counted as the reader
+  // scrolling, the scroll pass would sweep the new list at once — and at the
+  // old depth it would be the whole thing.
+  restoreUnread()
+  setFixturePrefs({ hideReadItems: true, sort: 'newest' })
+  const feedId = fixtureFeedId()
+  const newestFirst = fixtureEdgeEntryId('newest')
+  const oldestFirst = fixtureEdgeEntryId('oldest')
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await openFeedView(view, feedId)
+    expect(
+      await view.evaluate(
+        `document.querySelector('[data-entry-id]').getAttribute('data-entry-id')`,
+      ),
+    ).toBe(newestFirst)
+
+    // Read like a reader: scroll, and let the pass mark what went past.
+    await view.evaluate(
+      `(() => { const el = document.querySelector('[data-testid="entry-scroll"]'); el.scrollTop = 1200; return el.scrollTop })()`,
+    )
+    await waitForReadCount(1)
+    // Let the write settle: this count is the baseline the jump must not move.
+    await Bun.sleep(400)
+    const before = fixtureReadCount()
+    expect(before).toBeGreaterThan(0)
+
+    await view.click('[data-testid="feed-menu-trigger"]')
+    await view.click('[data-testid="feed-menu-sort"]')
+
+    const swapped = await waitInPage(
+      view,
+      `(() => {
+        const card = document.querySelector('[data-entry-id]')
+        return card && card.getAttribute('data-entry-id') === '${oldestFirst}' ? 1 : 0
+      })()`,
+    )
+    expect(swapped).toBe(true)
+
+    const after = (await view.evaluate(`({
+      top: document.querySelector('[data-testid="entry-scroll"]').scrollTop,
+      first: document.querySelector('[data-entry-id]').getAttribute('data-entry-id'),
+    })`)) as { top: number; first: string }
+    expect(after.first).toBe(oldestFirst) // the window really was re-read
+    expect(after.top).toBe(0) // …and starts at the top
+
+    // The jump marked nothing: no row the reader never scrolled past is read.
+    await Bun.sleep(600)
+    expect(fixtureReadCount()).toBe(before)
+
+    // The next gesture reaches only what it actually passed, not the backlog
+    // the reader was standing in before the switch.
+    await view.evaluate(
+      `(() => { const el = document.querySelector('[data-testid="entry-scroll"]'); el.scrollTop = el.scrollTop + 120; return el.scrollTop })()`,
+    )
+    const nudged = await waitForReadCount(before + 1)
+    expect(nudged).toBeGreaterThan(before)
+    expect(nudged).toBeLessThan(before + 10)
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
+it('hiding read items re-reads the window at the top, so the rows actually leave', async () => {
+  // The same defect as the sort row: `hideReadItems` is folded into the filter
+  // server-side, so the window has to be re-read for a read row to disappear.
+  // It is the same reset, so it also lands at the top.
+  restoreUnread()
+  setFixturePrefs({ hideReadItems: false, sort: 'newest' })
+  const feedId = fixtureFeedId()
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await openFeedView(view, feedId)
+
+    const readId = (await view.evaluate(`
+      (() => {
+        const card = document.querySelector('[data-entry-id]')
+        const button = card && card.querySelector('button[aria-label="Mark read"]')
+        if (!card || !button) return null
+        button.click()
+        return card.getAttribute('data-entry-id')
+      })()
+    `)) as string | null
+    expect(readId).not.toBeNull()
+    expect(await waitForReadCount(1)).toBeGreaterThan(0)
+
+    // Stand the reader somewhere else, so the reset is observable.
+    await view.evaluate(
+      `(() => { const el = document.querySelector('[data-testid="entry-scroll"]'); el.scrollTop = 600; return el.scrollTop })()`,
+    )
+
+    await view.click('[data-testid="feed-menu-trigger"]')
+    await view.click('[data-testid="feed-menu-read-items"]')
+
+    const gone = await waitInPage(
+      view,
+      `document.querySelector('[data-entry-id="${readId}"]') ? 0 : 1`,
+    )
+    expect(gone).toBe(true)
+
+    const after = (await view.evaluate(`({
+      top: document.querySelector('[data-testid="entry-scroll"]').scrollTop,
+      rows: document.querySelectorAll('[data-entry-id]').length,
+    })`)) as { top: number; rows: number }
     expect(after.top).toBe(0)
     expect(after.rows).toBeGreaterThan(0)
   } finally {

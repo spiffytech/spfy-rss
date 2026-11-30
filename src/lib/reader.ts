@@ -29,7 +29,7 @@ import {
 
 import * as api from '../server/actions'
 
-import { READ_LINE_FRACTION, clampNavIndex, shouldAutoRead } from '../shared/reading'
+import { clampNavIndex, shouldAutoRead } from '../shared/reading'
 import { filterIdentity, hasView, searchScopeLabel, type EntriesFilter } from '../shared/filter'
 import type { CategoryId, EntryId, FeedId } from '../shared/ids'
 import {
@@ -42,6 +42,7 @@ import {
 import type { EntrySummary, FeedPanelResult, ViewCursor } from '../shared/types'
 import { compareTitlesCI, computeUnreadCount } from '../shared/util'
 import { navTarget, scrollRoot, scrollToEntry } from './nav'
+import { consumeBackForward, navigationWasBackForward } from './nav-intent'
 import { checkVersion, updateAvailable } from './version'
 
 /** One screenful; scrolling asks for another. */
@@ -57,6 +58,8 @@ const chunks = <T>(items: T[], size: number): T[][] => {
   return out
 }
 
+type ReadMode = 'unread' | 'recent'
+
 type ListState = {
   entries: EntrySummary[]
   nextCursor: ViewCursor | null
@@ -64,9 +67,17 @@ type ListState = {
   viewKey: string
   /** Which generation of that view; a bump means re-read from the top. */
   gen: number
+  /** The mode this window was requested in; drives the reset, not `mode`. */
+  requestedMode: ReadMode
+  /** The mode the rows actually came from. "recent" can fall back to unread
+   *  when nothing has been read, without looping the derive. */
+  mode: ReadMode
 }
 
 export type ReaderSession = {
+  /** The requested list mode. The page projection may resolve it differently
+   *  (recent with no read rows falls back to unread). */
+  mode: ReadMode
   userHasScrolled: boolean
   /**
    * The end of the list is in view and the page that would continue it has not
@@ -131,7 +142,14 @@ export const describeWriteFailure = (
 const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 export const createReader = (filter: () => EntriesFilter) => {
+  // A fresh document reached by back/forward starts in the read mode; an
+  // ordinary load, reload, or sidebar click never does. Server renders take
+  // the unread branch (no window/performance there).
+  const initialMode: ReadMode =
+    navigationWasBackForward() && hasView(filter()) && !filter().search ? 'recent' : 'unread'
+
   const [session, setSession] = createStore<ReaderSession>({
+    mode: initialMode,
     userHasScrolled: false,
     nextPageWanted: false,
     keepUnreadIds: [],
@@ -240,6 +258,7 @@ export const createReader = (filter: () => EntriesFilter) => {
         const key = viewKey()
         const wanted = session.wanted
         const gen = session.listGen
+        const mode = session.mode
         // Plain copies, taken before the first await: a store read after one sees
         // the snapshot from when the compute started.
         const serverReadStatus = { ...session.serverReadStatus }
@@ -249,14 +268,18 @@ export const createReader = (filter: () => EntriesFilter) => {
         if (!hasView(filter())) {
           draft.viewKey = key
           draft.gen = gen
+          draft.requestedMode = mode
+          draft.mode = 'unread'
           draft.entries = []
           draft.nextCursor = null
           return
         }
-        // A different view — or a request to re-read from the top — starts over.
-        if (draft.viewKey !== key || draft.gen !== gen) {
+        // A different view, a re-read from the top, or a mode switch starts over.
+        if (draft.viewKey !== key || draft.gen !== gen || draft.requestedMode !== mode) {
           draft.viewKey = key
           draft.gen = gen
+          draft.requestedMode = mode
+          draft.mode = mode
           draft.entries = []
           draft.nextCursor = null
         }
@@ -268,6 +291,33 @@ export const createReader = (filter: () => EntriesFilter) => {
           if (status) row.status = status
           if (row.id in serverStarred) row.starred = serverStarred[row.id]!
         }
+        // The read mode is one fixed window, newest read first. It is not the
+        // feed's publish order and has no cursor. Once fetched it is just rows:
+        // a write re-applies above and never re-reads the window (so a card you
+        // un-read stays where it is, exactly as in the unread window). If
+        // nothing has been read, fall back to the normal unread window instead
+        // of showing an empty mode.
+        if (mode === 'recent') {
+          if (draft.mode === 'recent' && draft.entries.length > 0) return
+          // A previous pass fell back to unread: it is an ordinary unread
+          // window now, so let the paging code below continue it.
+          const fallback = draft.mode === 'unread' && draft.entries.length > 0
+          if (!fallback) {
+            const recent = await trackFetch(() => api.viewRecentReads(wire(filter())))
+            if (recent.entries.length > 0) {
+              draft.entries = snapshot(recent.entries)
+              draft.nextCursor = null
+              draft.mode = 'recent'
+              return
+            }
+            const first = await trackFetch(() => api.viewEntries(wire(filter()), null))
+            draft.entries = snapshot(first.entries)
+            draft.nextCursor = first.nextCursor
+            draft.mode = 'unread'
+            return
+          }
+        }
+
         // The window's rows, and how many: read once, before the first await. The
         // draft's own keys are this derive's output, not dependencies, and a read
         // of them after an await is untracked state (UNTRACKED_READ_AFTER_AWAIT).
@@ -321,7 +371,14 @@ export const createReader = (filter: () => EntriesFilter) => {
         throw error
       }
     },
-    { entries: [], nextCursor: null, viewKey: '', gen: 0 },
+    {
+      entries: [],
+      nextCursor: null,
+      viewKey: '',
+      gen: 0,
+      requestedMode: 'unread',
+      mode: 'unread',
+    },
   )
   /**
    * The sidebar snapshot.
@@ -392,20 +449,22 @@ export const createReader = (filter: () => EntriesFilter) => {
 
   const currentTitle = (): string => {
     const active = filter()
+    let base: string
     if (active.search) {
       const scope = searchScope()
-      return scope ? `Search in ${scope}: ${active.search}` : `Search: ${active.search}`
-    }
-    if (active.feedId) {
+      base = scope ? `Search in ${scope}: ${active.search}` : `Search: ${active.search}`
+    } else if (active.feedId) {
       const feed = panel.allFeeds.find((candidate) => candidate.id === active.feedId)
-      return feed?.title ?? 'Feed'
-    }
-    if (active.categoryId) {
+      base = feed?.title ?? 'Feed'
+    } else if (active.categoryId) {
       const category = panel.categories.find((candidate) => candidate.id === active.categoryId)
-      return category?.title ?? 'Folder'
+      base = category?.title ?? 'Folder'
+    } else if (active.starred) {
+      base = 'Starred'
+    } else {
+      base = 'Home'
     }
-    if (active.starred) return 'Starred'
-    return 'Home'
+    return page.mode === 'recent' ? `${base} — Recently read` : base
   }
 
   /** This feed's unread count, as the sidebar shows it. */
@@ -627,20 +686,22 @@ export const createReader = (filter: () => EntriesFilter) => {
   /**
    * Index of the card at the top of the reading pane, read from the DOM.
    *
-   * Geometry, not an observer: the same question j/k answers ("what am I looking
-   * at?") and the same read line the scroll pass uses, so the keys and the pass
-   * can never disagree about which card is current.
+   * Geometry, not an observer: this is where `scrollToEntry` puts the card a
+   * jump aligns, so "next" and "previous" always count from what is on screen.
+   * The 15% read line answers a different question — what the scroll pass has
+   * scrolled past — and is deliberately not used here: in list view a row is
+   * shorter than that line, so the line-based anchor pointed one row *below*
+   * the row at the top (j skipped rows; k re-targeted the row already there).
    */
   const anchorIndex = (): number => {
     const container = scrollRoot()
     const list = entries()
     if (!container) return 0
-    const readLineY =
-      container.getBoundingClientRect().top + container.clientHeight * READ_LINE_FRACTION
+    const paneTop = container.getBoundingClientRect().top
     for (let index = 0; index < list.length; index++) {
       const element = document.getElementById(`entry-${list[index]!.id}`)
       if (!element) continue
-      if (element.getBoundingClientRect().bottom > readLineY) return index
+      if (element.getBoundingClientRect().bottom > paneTop) return index
     }
     return list.length - 1
   }
@@ -651,9 +712,10 @@ export const createReader = (filter: () => EntriesFilter) => {
   /**
    * Move the reading anchor (j/k and the prev/next buttons).
    *
-   * The first press in a list *takes* the card you are looking at rather than
-   * skipping past it: nothing is selected yet, so "next" means "start here".
-   * Once you have scrolled or moved, the press moves by `delta` from the anchor.
+   * The first forward press in a list *takes* the card you are looking at rather
+   * than skipping past it — but only when taking it would actually mark it read.
+   * A card that is already read (or that policy will not auto-read, e.g. in list
+   * view) has nothing to take, so the press advances instead of appearing dead.
    */
   const moveAndRead = (delta: 1 | -1): void => {
     const list = entries()
@@ -666,8 +728,14 @@ export const createReader = (filter: () => EntriesFilter) => {
     const targeted = target ? ids.indexOf(target) : -1
     const anchor = targeted >= 0 ? targeted : anchorIndex()
 
-    const opened = !session.userHasScrolled && !session.navStarted
-    const index = opened ? Math.max(0, anchor) : clampNavIndex(anchor + delta, ids.length)
+    const current = list[anchor]
+    const taking =
+      delta === 1 &&
+      !session.userHasScrolled &&
+      !session.navStarted &&
+      current !== undefined &&
+      canAutoRead(current.id)
+    const index = taking ? anchor : clampNavIndex(anchor + delta, ids.length)
     const nextId = ids[index]!
 
     // Started synchronously: this is a keyboard gesture, and the scroll must not
@@ -714,6 +782,7 @@ export const createReader = (filter: () => EntriesFilter) => {
    * in it — until the page landed.
    */
   const loadMore = (): void => {
+    if (page.mode !== 'unread') return
     const cursor = page.nextCursor
     if (!cursor) return
     // A page fetched for a tail that has since changed is useless.
@@ -794,12 +863,25 @@ export const createReader = (filter: () => EntriesFilter) => {
    * `bumpGen` is false for the view-change effect below, which also runs once at
    * creation: bumping there would invalidate the document the server rendered.
    */
-  const startFreshView = (bumpGen: boolean): void => {
+  let knownView: string | null = null
+
+  const startFreshView = (bumpGen: boolean, forceUnread = false): void => {
+    const key = viewKey()
+    const first = knownView === null
+    knownView = key
+    // Only an actual back/forward opens the read mode. Everything else —
+    // sidebar click, active-feed reset, reload, search — is unread.
+    const fromHistory =
+      !forceUnread && (first ? navigationWasBackForward() : consumeBackForward(key))
+    const mode: ReadMode =
+      fromHistory && hasView(filter()) && !filter().search ? 'recent' : 'unread'
+
     resetPrefetch()
     // The reader owns this page, and this page is gone. An error banner about a
     // write in the previous view is not news on a new one.
     setWriteError(null)
     setSession((draft) => {
+      draft.mode = mode
       draft.userHasScrolled = false
       // Write only what changes: a fresh `[]` invalidates the list's derive,
       // which then reads a window for a view the reader has not opened.
@@ -997,8 +1079,37 @@ export const createReader = (filter: () => EntriesFilter) => {
    * arrivals show up), not merely a re-read.
    */
   const reloadList = (): void => {
-    startFreshView(true)
+    startFreshView(true, true)
     refresh(page)
+  }
+
+  /**
+   * Switch the list between the unread window and the fixed recent-read
+   * window. This is a view action, not a preference: it does not flip
+   * `hideReadItems`, and a mode switch starts the new window at the top.
+   */
+  const setReadMode = (mode: ReadMode): void => {
+    if (filter().search) return
+    if (mode === 'recent' && !hasView(filter())) return
+    if (session.mode === mode) {
+      // The previous recent read found nothing and fell back to unread; allow
+      // an explicit retry after rows have been read. A generation bump is what
+      // makes the window fetch again instead of keeping the fallback rows.
+      if (mode === 'recent' && page.mode === 'unread') {
+        setSession((draft) => {
+          draft.listGen = draft.listGen + 1
+        })
+        resetPrefetch()
+        refresh(page)
+      }
+      return
+    }
+    resetPrefetch()
+    setSession((draft) => {
+      draft.mode = mode
+      draft.wanted = PAGE_SIZE
+      draft.nextPageWanted = false
+    })
   }
 
   // ---- idle refresh ----
@@ -1026,6 +1137,7 @@ export const createReader = (filter: () => EntriesFilter) => {
    * non-null there are pages already queued, and scrolling is the way to them.
    */
   const appendArrivals = async (): Promise<void> => {
+    if (page.mode !== 'unread') return
     if (filter().search || sortOrder() !== 'oldest') return
     if (!hasView(filter()) || page.viewKey !== viewKey()) return
     // A fetch already owns the window; the next poll can advise.
@@ -1162,6 +1274,7 @@ export const createReader = (filter: () => EntriesFilter) => {
     ensureEntry,
     refreshPanel,
     reloadList,
+    setReadMode,
     setViewMode,
     setSort,
     setHideReadItems,

@@ -35,6 +35,9 @@ type Options = {
   viewKey: () => string
   /** Ensure an entry is in the window (fetching pages if needed). */
   ensureEntry: (entryId: EntryId) => boolean
+  /** A mode that owns its own top position (the recent-read list) must not be
+   *  yanked back to the unread window's saved anchor. */
+  shouldRestore?: () => boolean
 }
 
 /** The first card still visible at the top of the pane, and where its top sits. */
@@ -116,6 +119,7 @@ export const installScrollMemory = (options: Options): (() => void) => {
 
   const restore = (): void => {
     if (stopped) return
+    if (options.shouldRestore && !options.shouldRestore()) return
     const saved = load(options.viewKey())
     if (!saved) return
     const container = scrollRoot()

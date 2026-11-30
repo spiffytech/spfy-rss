@@ -64,6 +64,9 @@ export const FeedMenu = () => {
   // Starred and category views are aggregates.
   const isFeedView = () => feedId() != null && feedId() !== ''
   const searchActive = () => Boolean(r.filter().search)
+  // The recent-read mode exists for any entry view, not just one feed.
+  const reading = () => Boolean(feedId() || r.filter().categoryId || r.filter().starred)
+  const unreadMode = () => r.page.mode === 'unread'
   const searchScope = () => r.searchScope()
   const autoReadOff = () =>
     (r.panel.userPrefs.disabledAutoReadFeeds ?? []).includes(feedId() as FeedId)
@@ -300,6 +303,24 @@ export const FeedMenu = () => {
             </button>
           </div>
 
+          {/* The manual entry into the recent-read window. The bottom-of-list
+              link is the in-context path; this one is reachable without
+              scrolling. Ordinary opens stay unread-only. */}
+          <Show when={reading() && !searchActive()}>
+            <div class="p-2 border-b border-line">
+              <button
+                type="button"
+                class="menu-row"
+                data-testid="feed-menu-recent"
+                onClick={() =>
+                  runAndClose(() => r.setReadMode(r.page.mode === 'recent' ? 'unread' : 'recent'))
+                }
+              >
+                {r.page.mode === 'recent' ? 'Back to unread' : 'Recently read'}
+              </button>
+            </div>
+          </Show>
+
           {/* Every setting in one group, each reading as name: value, laid out
                   in the same two-up grid as the commands below. Sort, auto-read
                   and read-items are omitted while a search is active: search is
@@ -309,7 +330,7 @@ export const FeedMenu = () => {
             <button type="button" class="menu-row" onClick={onViewMode}>
               View: {viewMode()}
             </button>
-            <Show when={isFeedView() && !searchActive()}>
+            <Show when={isFeedView() && !searchActive() && unreadMode()}>
               <button type="button" class="menu-row" onClick={onSort}>
                 Sort: {r.sortOrder() === 'oldest' ? 'oldest first' : 'newest first'}
               </button>
@@ -317,7 +338,7 @@ export const FeedMenu = () => {
             {/* Auto-read is ignored during a search (search results never mark
                 read on scroll), so the row would claim a setting that is not
                 in effect. */}
-            <Show when={isFeedView() && !searchActive()}>
+            <Show when={isFeedView() && !searchActive() && unreadMode()}>
               <button
                 type="button"
                 class={['menu-row', { [TOGGLE_ON]: !autoReadOff() }]}
@@ -343,7 +364,7 @@ export const FeedMenu = () => {
               Empty feeds:{' '}
               {(r.panel.userPrefs.hideEmptyFeeds ?? DEFAULT_HIDE_EMPTY_FEEDS) ? 'hidden' : 'shown'}
             </button>
-            <Show when={!searchActive()}>
+            <Show when={!searchActive() && unreadMode()}>
               <button
                 type="button"
                 class={['menu-row', { [TOGGLE_ON]: r.hidesReadItems() }]}

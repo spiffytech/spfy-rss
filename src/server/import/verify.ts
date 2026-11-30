@@ -127,11 +127,12 @@ export function verifyImport(opts: { handle: ReaderHandle; dumpDir: string }): V
   let dbMax: number | null = null
   for (const row of db.select().from(entries).all()) {
     dbCounts.entries++
-    dbStatus[row.status] = (dbStatus[row.status] ?? 0) + 1
+    const status = row.removedAt !== null ? 'removed' : row.readAt !== null ? 'read' : 'unread'
+    dbStatus[status] = (dbStatus[status] ?? 0) + 1
     dbHashPairs.add(`${row.feedId}\u0000${row.hash}`)
     dbPerFeed.set(row.feedId, (dbPerFeed.get(row.feedId) ?? 0) + 1)
     if (row.starred) dbStarred++
-    if (row.status !== 'removed') {
+    if (row.removedAt === null) {
       dbMin = dbMin === null ? row.publishedAt : Math.min(dbMin, row.publishedAt)
       dbMax = dbMax === null ? row.publishedAt : Math.max(dbMax, row.publishedAt)
     }

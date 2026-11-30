@@ -1,4 +1,4 @@
-import { For, Show, createEffect } from 'solid-js'
+import { For, Show, createEffect, createSignal, onSettled } from 'solid-js'
 import { useSearchParams } from '@solidjs/router'
 
 import { EntryItem } from './EntryItem'
@@ -14,6 +14,10 @@ import { useReader } from '../lib/reader-context'
 export const EntryList = () => {
   const r = useReader()
   const { loadMore, wantNextPage } = r
+  const [mounted, setMounted] = createSignal(false)
+  onSettled(() => {
+    setMounted(true)
+  })
   const pageHasMore = () => r.page.nextCursor !== null
   const [, setSearchParams] = useSearchParams()
   /** A search with no matches inside a feed/folder/section. */
@@ -32,7 +36,14 @@ export const EntryList = () => {
 
   return (
     <div data-testid="entry-list" class="flex flex-col gap-y-1 px-2 md:px-0 pb-[100dvh]">
-      <Show when={r.entries().length === 0}>
+      <Show
+        when={
+          mounted() &&
+          r.entries().length === 0 &&
+          r.page.requestedMode === r.session.mode &&
+          r.page.mode !== 'recent'
+        }
+      >
         <div class="text-gray-500 text-sm px-2 py-4">
           <Show
             when={r.searching()}
@@ -79,6 +90,25 @@ export const EntryList = () => {
           }
         }}
       />
+      {/* Only when the unread window is actually exhausted. With more pages
+          queued the menu command is the way in, so the button does not move. */}
+      <Show
+        when={
+          r.page.mode === 'unread' &&
+          r.page.nextCursor === null &&
+          r.page.requestedMode === r.session.mode &&
+          !r.filter().search
+        }
+      >
+        <button
+          type="button"
+          data-testid="read-mode-open"
+          class="mx-2 mt-1 mb-2 min-h-11 self-start px-2 text-sm text-gray-500 underline underline-offset-2 hover:text-gray-900 cursor-pointer"
+          onClick={() => r.setReadMode('recent')}
+        >
+          Recently read
+        </button>
+      </Show>
     </div>
   )
 }

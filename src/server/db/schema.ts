@@ -10,10 +10,11 @@
  *   `user_id` is TEXT here because user keys are UUIDv7 (the old integer
  *   Miniflux ids are remapped at import). Scopes stay `user` and `feed:<id>`;
  *   per-feed filter lists live inside the feed-scope prefs JSON.
- * - Deletion is soft: `entries.status='removed'` rows stay, so
- *   `UNIQUE(feed_id, hash)` keeps matching and a refetch can never resurrect.
- *   A tombstone table earns its keep only alongside a future hard-delete
- *   cleanup job.
+ * - Read state is one nullable timestamp: `read_at IS NULL` is unread, a value
+ *   is read. There is no `status` string. Deletion is soft: `removed_at` rows
+ *   stay, so `UNIQUE(feed_id, hash)` keeps matching and a refetch can never
+ *   resurrect. A tombstone table earns its keep only alongside a future
+ *   hard-delete cleanup job.
  * - `entries_fts` (migration `0001`, hand-added — drizzle-kit does not model
  *   FTS5 virtual tables) is an external-content index over
  *   `entries(title, content)`, maintained by the app through
@@ -22,15 +23,7 @@
  * - Drizzle query builder only (`.all()/.get()/.run()`, sync throughout) — no
  *   relational `db.query.*` API.
  */
-import type {
-  CategoryId,
-  EntryId,
-  EntryStatus,
-  EpochMs,
-  FeedId,
-  IconId,
-  UserId,
-} from '../../shared/ids'
+import type { CategoryId, EntryId, EpochMs, FeedId, IconId, UserId } from '../../shared/ids'
 import {
   blob,
   index,
@@ -143,7 +136,11 @@ export const entries = sqliteTable(
     publishedAt: integer('published_at').$type<EpochMs>().notNull(),
     createdAt: integer('created_at').$type<EpochMs>().notNull(),
     changedAt: integer('changed_at').$type<EpochMs>().notNull(),
-    status: text('status').$type<EntryStatus>().notNull().default('unread'),
+    /** Null = unread; a timestamp = when it was marked read. */
+    readAt: integer('read_at').$type<EpochMs>(),
+    /** Null = visible; a timestamp = soft-deleted. The row stays so
+     *  UNIQUE(feed_id, hash) keeps the hash from re-entering. */
+    removedAt: integer('removed_at').$type<EpochMs>(),
     starred: integer('starred', { mode: 'boolean' }).notNull().default(false),
     // MF-computed minutes; surfaced only when above the display threshold.
     readingTime: integer('reading_time').$type<number>().notNull().default(0),
@@ -151,7 +148,13 @@ export const entries = sqliteTable(
   },
   (t) => [
     uniqueIndex('entries_feed_hash_uq').on(t.feedId, t.hash),
-    index('entries_user_status_published_idx').on(t.userId, t.status, t.publishedAt),
+    // Unread/filtered view: equality on (user, read_at IS NULL), ordered by
+    // published_at. Covers the feed scope through feeds.category_id.
+    index('entries_user_read_published_idx').on(t.userId, t.readAt, t.publishedAt),
+    // "Recently read": the feed's read rows in read_at order, id as the
+    // keyset tie-break. The user index covers the aggregate/starred scopes.
+    index('entries_feed_read_at_idx').on(t.feedId, t.readAt, t.id),
+    index('entries_user_read_at_idx').on(t.userId, t.readAt, t.id),
     index('entries_feed_published_idx').on(t.feedId, t.publishedAt),
   ],
 )

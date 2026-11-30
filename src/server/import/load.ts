@@ -13,9 +13,9 @@
  * (user, scope) for prefs.
  *
  * Deletion memory (verified against Miniflux source): `entry_tombstones`
- * rows and any surviving `status='removed'` rows import as `status='removed'`
- * rows; tombstones become stub entries (empty title/content) so
- * `UNIQUE(feed_id, hash)` keeps every deleted hash from re-entering.
+ * rows and any surviving removed rows import with `removed_at` set; tombstones
+ * become stub entries (empty title/content) so `UNIQUE(feed_id, hash)` keeps
+ * every deleted hash from re-entering.
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -185,6 +185,7 @@ export function loadFromDump(opts: {
         continue
       }
       const createdAt = epochMs(row.created_at ?? row.published_at)
+      const status = normalizeStatus(row.status)
       const inserted = db
         .insert(entries)
         .values({
@@ -199,7 +200,10 @@ export function loadFromDump(opts: {
           publishedAt: epochMs(row.published_at),
           createdAt,
           changedAt: epochMs(row.changed_at ?? row.published_at),
-          status: normalizeStatus(row.status),
+          // Legacy has no read timestamp. Published is the same proxy the
+          // migration uses, so imported and migrated rows sort together.
+          readAt: status === 'read' ? epochMs(row.published_at) : null,
+          removedAt: status === 'removed' ? epochMs(row.changed_at ?? row.published_at) : null,
           starred: row.starred === true,
           readingTime: row.reading_time ?? 0,
           tags: row.tags ?? [],
@@ -235,7 +239,8 @@ export function loadFromDump(opts: {
           publishedAt: deletedAt,
           createdAt: deletedAt,
           changedAt: deletedAt,
-          status: 'removed',
+          readAt: null,
+          removedAt: deletedAt,
           starred: false,
           readingTime: 0,
           tags: [],

@@ -11,7 +11,7 @@ import {
   setStarred,
   setUserPrefs,
 } from '../src/server/query/mutations'
-import { panel, queryView } from '../src/server/query/views'
+import { panel, queryRecentReads, queryView } from '../src/server/query/views'
 import {
   epochMs,
   newCategoryId,
@@ -32,6 +32,7 @@ const view = (db: Parameters<typeof queryView>[0], opts: Parameters<typeof query
 type Fixture = {
   handle: ReaderHandle
   userId: UserId
+  categoryId: string
   feedA: FeedId
   feedB: FeedId
   stubId: EntryId
@@ -69,14 +70,17 @@ function setup(): Fixture {
       title: string
       content: string
       status: string
+      readAt: number
       starred: number
       author: string
       tags: string
     }>,
   ) => {
+    const status = over.status ?? 'unread'
+    const readAt = over.readAt ?? (status === 'read' ? NOW : null)
     handle.sqlite.run(
-      `INSERT INTO entries (id, user_id, feed_id, hash, title, content, published_at, created_at, changed_at, status, starred, reading_time, tags, author)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      `INSERT INTO entries (id, user_id, feed_id, hash, title, content, published_at, created_at, changed_at, read_at, removed_at, starred, reading_time, tags, author)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       [
         id,
         userId,
@@ -87,7 +91,8 @@ function setup(): Fixture {
         NOW,
         NOW,
         NOW,
-        over.status ?? 'unread',
+        readAt,
+        status === 'removed' ? NOW : null,
         over.starred ?? 0,
         over.tags ?? '[]',
         over.author ?? null,
@@ -111,7 +116,7 @@ function setup(): Fixture {
 
   // the fixture inserts bypass the app-maintained write path — index explicitly
   rebuildEntrySearch(handle.sqlite)
-  return { handle, userId, feedA, feedB, stubId }
+  return { handle, userId, categoryId: catId, feedA, feedB, stubId }
 }
 
 test('default view: unread only, soft-deleted rows absent', () => {
@@ -162,6 +167,83 @@ test('feed, category and starred scopes', () => {
     starred: true,
   })
   expect(view(handle.db, { userId, filter: { starred: true } })).toHaveLength(2)
+})
+
+test('recent reads are newest-read first, scoped, and capped at one window', () => {
+  const { handle, userId, categoryId, feedA, feedB } = setup()
+  const addRead = (feedId: FeedId, title: string, readAt: number): void => {
+    const id = newEntryId(epochMs(readAt))
+    handle.sqlite.run(
+      `INSERT INTO entries (id, user_id, feed_id, hash, title, content, published_at, created_at, changed_at, read_at, starred, reading_time, tags)
+       VALUES (?, ?, ?, ?, ?, '<p>x</p>', ?, ?, ?, ?, 0, 0, '[]')`,
+      [id, userId, feedId, `h-${id}`, title, readAt, readAt, readAt, readAt],
+    )
+  }
+  for (let i = 0; i < 105; i++) addRead(feedA, `recent ${i}`, NOW + 100 + i)
+  addRead(feedB, 'other feed read', NOW + 900)
+  // A read feed outside the folder: the category filter must exclude it.
+  const outsideFeed = newFeedId(epochMs(NOW + 1_000))
+  handle.sqlite.run(
+    'INSERT INTO feeds (id, user_id, category_id, title, feed_url, created_at) VALUES (?, ?, NULL, ?, ?, ?)',
+    [outsideFeed, userId, 'Outside', 'https://outside.example/feed', NOW],
+  )
+  addRead(outsideFeed, 'outside category', NOW + 1_000)
+
+  const rows = queryRecentReads(handle.db, { userId, filter: { feedId: feedA } })
+  expect(rows).toHaveLength(100)
+  expect(rows[0]!.title).toBe('recent 104')
+  expect(rows[99]!.title).toBe('recent 5')
+  expect(rows.every((r) => r.status === 'read')).toBe(true)
+  expect(rows.some((r) => r.title === 'other feed read')).toBe(false)
+
+  // A category spans its feeds, still newest-read first, and excludes the
+  // uncategorized feed.
+  const inCategory = queryRecentReads(handle.db, { userId, filter: { categoryId } })
+  expect(inCategory[0]!.title).toBe('other feed read')
+  expect(inCategory.some((r) => r.title === 'outside category')).toBe(false)
+  // The starred filter is its own scope.
+  handle.sqlite.run('UPDATE entries SET starred = 1 WHERE title = ?', ['recent 104'])
+  expect(
+    queryRecentReads(handle.db, { userId, filter: { starred: true } }).map((r) => r.title),
+  ).toEqual(['recent 104'])
+  // The removed stub is not a recent read.
+  expect(queryRecentReads(handle.db, { userId, filter: {} }).some((r) => r.title === '')).toBe(
+    false,
+  )
+})
+
+test('mark read stamps read_at once and unread clears it', () => {
+  const { handle, userId } = setup()
+  const row = handle.sqlite
+    .query<{ id: EntryId }, [string]>('SELECT id FROM entries WHERE title = ?')
+    .get('alpha launch')!
+  const readAt = (): number | null =>
+    handle.sqlite
+      .query<{ r: number | null }, [EntryId]>('SELECT read_at AS r FROM entries WHERE id = ?')
+      .get(row.id)!.r
+
+  markEntries(handle.db, {
+    userId,
+    entryIds: [row.id],
+    status: 'read',
+    at: epochMs(NOW + 50),
+  })
+  expect(readAt()).toBe(NOW + 50)
+  // A repeated mark is not a fresh read: the first stamp is the order.
+  markEntries(handle.db, {
+    userId,
+    entryIds: [row.id],
+    status: 'read',
+    at: epochMs(NOW + 60),
+  })
+  expect(readAt()).toBe(NOW + 50)
+  markEntries(handle.db, {
+    userId,
+    entryIds: [row.id],
+    status: 'unread',
+    at: epochMs(NOW + 70),
+  })
+  expect(readAt()).toBeNull()
 })
 
 test('search spans read and unread by default; toggle narrows to unread', () => {

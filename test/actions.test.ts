@@ -39,6 +39,7 @@ const {
   editFeed,
   renameCategory,
   viewEntries,
+  viewRecentReads,
   importOpml,
   unsubscribe,
 } = await import('../src/server/actions')
@@ -130,7 +131,6 @@ function seedEntry(
       publishedAt: epochMs(publishedAt),
       createdAt: epochMs(publishedAt),
       changedAt: epochMs(publishedAt),
-      status: 'unread',
       starred: false,
       readingTime: 0,
       tags: [],
@@ -286,6 +286,7 @@ describe('the authed gate', () => {
   test('an anonymous call is a 401 before any argument is looked at', async () => {
     expect(await status(rpc({}, () => markRead(['x'])))).toBe(401)
     expect(await status(rpc({}, () => viewEntries({}, null)))).toBe(401)
+    expect(await status(rpc({}, () => viewRecentReads({})))).toBe(401)
     expect(await status(rpc({}, () => setStar('', true)))).toBe(401)
   })
 })
@@ -301,12 +302,13 @@ describe('entry mutations', () => {
 
     const out = await rpc({ user }, () => markRead([first, second]))
     expect(out.value.map((row) => row.id).sort()).toEqual([first, second].sort())
+    expect(out.value.map((row) => row.status)).toEqual(['read', 'read'])
     const state = () =>
       appDb()
         .db.select()
         .from(entries)
         .all()
-        .map((e) => [e.hash, e.status])
+        .map((e) => [e.hash, e.readAt === null ? 'unread' : 'read'])
         .sort()
     expect(state()).toEqual([
       ['h1', 'read'],
@@ -315,6 +317,7 @@ describe('entry mutations', () => {
 
     const undone = await rpc({ user }, () => markUnread([first]))
     expect(undone.value.map((row) => row.id)).toEqual([first])
+    expect(undone.value.map((row) => row.status)).toEqual(['unread'])
     expect(state()).toEqual([
       ['h1', 'unread'],
       ['h2', 'read'],

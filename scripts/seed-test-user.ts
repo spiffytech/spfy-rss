@@ -150,7 +150,6 @@ const tx = handle.sqlite.transaction(() => {
           publishedAt: entry.publishedAt,
           createdAt: now,
           changedAt: now,
-          status: 'unread',
           starred: false,
           readingTime: entry.readingTime,
           tags: entry.tags,

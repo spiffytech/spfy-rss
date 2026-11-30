@@ -43,7 +43,9 @@ import { ownedFeed } from '../server/query/feed-admin'
 import {
   writtenRows as writtenRowsFromDb,
   panel as panelFromDb,
+  queryRecentReads,
   queryView,
+  VIEW_PAGE_SIZE,
 } from '../server/query/views'
 import { epochMs, newUserId, type CategoryId, type EntryId, type FeedId } from '../shared/ids'
 import { zodEntriesFilter, type EntriesFilter } from '../shared/filter'
@@ -191,6 +193,22 @@ export const viewEntries = authed(
   },
 )
 
+/**
+ * The "Recently read" mode's fixed window: the most recently read entries for
+ * the view, newest read first. No cursor on purpose — this is a recent
+ * snapshot, not a read archive.
+ */
+export const viewRecentReads = authed(async ({ user }, filter: EntriesFilter) => {
+  const parsed = parse(zodEntriesFilter, filter ?? {})
+  return {
+    entries: queryRecentReads(db(), {
+      userId: user.id,
+      filter: parsed,
+      limit: VIEW_PAGE_SIZE,
+    }),
+  }
+})
+
 export const viewPanel = authed(async ({ user }, currentFeed: FeedId | null) => {
   const handle = db()
   // One read of each prefs table, carrying what the sidebar and the reading
@@ -221,6 +239,7 @@ export const markRead = authed(async ({ user }, ids: unknown) => {
     userId: user.id,
     entryIds: parsed.ids as EntryId[],
     status: 'read',
+    at: epochMs(Date.now()),
   })
   return writtenRowsFromDb(handle, { userId: user.id, ids: parsed.ids as EntryId[] })
 })
@@ -233,6 +252,7 @@ export const markUnread = authed(async ({ user }, ids: unknown) => {
     userId: user.id,
     entryIds: parsed.ids as EntryId[],
     status: 'unread',
+    at: epochMs(Date.now()),
   })
   return writtenRowsFromDb(handle, { userId: user.id, ids: parsed.ids as EntryId[] })
 })

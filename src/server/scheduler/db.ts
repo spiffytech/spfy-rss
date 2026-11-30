@@ -13,7 +13,7 @@ import { and, eq, isNull } from 'drizzle-orm'
 
 import type { EpochMs, FeedId } from '../../shared/ids'
 import type { ReaderHandle } from '../db'
-import { entries, feeds } from '../db/schema'
+import { feeds } from '../db/schema'
 import type { FeedScheduleState } from './model'
 import { minuteOfDay, epochDay } from './model'
 
@@ -60,7 +60,7 @@ export function fetchLearnAggregates(
   const rows = sqlite
     .query<{ feed_id: string; published_at: number }, [number, number]>(
       `SELECT feed_id, published_at FROM entries
-        WHERE published_at > ? AND published_at > ? AND status <> 'removed'
+        WHERE published_at > ? AND published_at > ? AND removed_at IS NULL
         ORDER BY feed_id, published_at`,
     )
     .all(since, SENTINEL_MS)

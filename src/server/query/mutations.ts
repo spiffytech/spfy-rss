@@ -3,14 +3,21 @@
  * display — hidden rows are never in that set, late arrivals untouched), and
  * prefs writes are shallow merges into the scope JSON.
  */
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 
 import type { SQLQueryBindings } from 'bun:sqlite'
 
 import type { EntriesFilter } from '../../shared/filter'
 import type { FeedPrefs, UserPrefs } from '../../shared/prefs'
 import { feedScope, userScope } from '../../shared/prefs'
-import type { EntryId, EntryStatus, FeedId, UserId } from '../../shared/ids'
+import {
+  epochMs,
+  type EntryId,
+  type EntryStatus,
+  type EpochMs,
+  type FeedId,
+  type UserId,
+} from '../../shared/ids'
 import type { ReaderHandle } from '../db'
 import { entries, feedIcons, feeds, userPrefs } from '../db/schema'
 import { syncEntrySearch, type SearchRow } from '../db/search-sync'
@@ -20,17 +27,22 @@ type MarkStatus = Exclude<EntryStatus, 'removed'>
 
 export function markEntries(
   db: Db,
-  opts: { userId: UserId; entryIds: EntryId[]; status: MarkStatus },
+  opts: { userId: UserId; entryIds: EntryId[]; status: MarkStatus; at?: EpochMs },
 ): number {
   if (opts.entryIds.length === 0) return 0
+  const at = opts.at ?? epochMs(Date.now())
   return db
     .update(entries)
-    .set({ status: opts.status })
+    .set({
+      // Keep the first read timestamp on a repeated mark-read; clearing on
+      // unread is what moves the entry out of the recent-read window.
+      readAt: opts.status === 'read' ? sql`COALESCE(${entries.readAt}, ${at})` : null,
+    })
     .where(
       and(
         eq(entries.userId, opts.userId),
         inArray(entries.id, opts.entryIds),
-        sql`${entries.status} <> 'removed'`,
+        isNull(entries.removedAt),
       ),
     )
     .returning({ id: entries.id })
@@ -91,7 +103,7 @@ export function setStarred(
       and(
         eq(entries.userId, opts.userId),
         inArray(entries.id, opts.entryIds),
-        sql`${entries.status} <> 'removed'`,
+        isNull(entries.removedAt),
       ),
     )
     .returning({ id: entries.id })

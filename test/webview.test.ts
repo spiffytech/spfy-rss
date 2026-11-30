@@ -293,8 +293,24 @@ const fixtureFeedId = (): string => {
  *  test needs rows to read. */
 const restoreUnread = (): void => {
   const handle = openDatabase(fixtureDbPath)
-  handle.sqlite.run("UPDATE entries SET status = 'unread'")
+  handle.sqlite.run('UPDATE entries SET read_at = NULL, removed_at = NULL')
   handle.sqlite.close()
+}
+
+/** Wait for a mark-read write to land, so a later history navigation reads it. */
+const waitForReadRows = async (): Promise<void> => {
+  for (let i = 0; i < 50; i++) {
+    const handle = openDatabase(fixtureDbPath)
+    const n = (
+      handle.sqlite.query('SELECT count(*) AS n FROM entries WHERE read_at IS NOT NULL').get() as {
+        n: number
+      }
+    ).n
+    handle.sqlite.close()
+    if (n > 0) return
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error('mark-read did not reach the database')
 }
 
 /** The fallback tests scroll the list to its last row; the scroll position is
@@ -978,7 +994,9 @@ it('header names a feed the sidebar hides (everything read, unread-only view)', 
   // sidebar drops it — the header must still name it (it showed "Feed <uuid>").
   const handle = openDatabase(fixtureDbPath)
   const feedId = (handle.sqlite.query('SELECT id FROM feeds LIMIT 1').get() as { id: string }).id
-  handle.sqlite.run("UPDATE entries SET status = 'read'; UPDATE feeds SET parsing_error_count = 0")
+  handle.sqlite.run(
+    'UPDATE entries SET read_at = published_at; UPDATE feeds SET parsing_error_count = 0',
+  )
   handle.sqlite.close()
 
   const view = new Bun.WebView({ width: 1100, height: 800 })
@@ -1236,7 +1254,7 @@ it('home lists favorited feeds and nothing else', async () => {
     // A favorite with nothing unread is NOT listed — but the page must not
     // claim there are no favorites either. It has to say the real reason.
     const handle = openDatabase(fixtureDbPath)
-    handle.sqlite.run("UPDATE entries SET status = 'read'")
+    handle.sqlite.run('UPDATE entries SET read_at = published_at')
     handle.sqlite.close()
     await view.navigate(`${BASE}/`)
     const caughtUp = (await view.evaluate(
@@ -1278,7 +1296,7 @@ it('the comic rewrite leaves other domains alone', async () => {
     // The previous test marks everything read, and the default view is
     // unread-only: restore the list so there are cards to expand.
     const handle = openDatabase(fixtureDbPath)
-    handle.sqlite.run("UPDATE entries SET status = 'unread'")
+    handle.sqlite.run('UPDATE entries SET read_at = NULL, removed_at = NULL')
     handle.sqlite.close()
     await openFeedView(view)
     // Expand the entry whose image carries a title on a NON-comic URL.
@@ -1351,14 +1369,16 @@ it('the sidebar puts favorites first, then sorts each group case-insensitively',
 // A bulk implementation would mark all 100+ and fail this.
 it('mark all read marks exactly the displayed window', async () => {
   const reset = openDatabase(fixtureDbPath)
-  reset.sqlite.run("UPDATE entries SET status = 'unread'")
+  reset.sqlite.run('UPDATE entries SET read_at = NULL, removed_at = NULL')
   const total = (reset.sqlite.query('SELECT count(*) AS n FROM entries').get() as { n: number }).n
   reset.sqlite.close()
 
   const counts = () => {
     const handle = openDatabase(fixtureDbPath)
     const rows = handle.sqlite
-      .query('SELECT status, count(*) AS n FROM entries GROUP BY status')
+      .query(
+        "SELECT CASE WHEN read_at IS NULL THEN 'unread' ELSE 'read' END AS status, count(*) AS n FROM entries GROUP BY 1",
+      )
       .all() as Array<{
       status: string
       n: number
@@ -1642,6 +1662,330 @@ it('prev/next move relative to the card in view, without waiting on a write', as
   }
 }, 60_000)
 
+it('back opens the recently-read mode; an ordinary open does not', async () => {
+  // The reported symptom: read the feed, leave, press back, land on read rows
+  // instead of an empty unread list. A sidebar re-entry must stay unread-only.
+  restoreUnread()
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await openFeedView(view)
+    await view.click('button[aria-label="Mark all read"]')
+    await waitForReadRows()
+
+    await view.click('[data-testid="home-link"]')
+    await view.evaluate(until('return location.pathname === "/" && location.search === "" ? 1 : 0'))
+    await view.evaluate('history.back()')
+    await view.evaluate(until('return location.search.includes("feed=") ? 1 : 0'))
+
+    const bar = await view.evaluate(
+      until(`return document.querySelector('[data-testid="read-mode-back"]') ? 1 : 0`),
+    )
+    expect(bar).toBeTruthy()
+    const label = (await view.evaluate(
+      `(() => { const t = document.querySelector('[data-testid="feed-menu-trigger"]'); return t ? t.textContent.trim() : '' })()`,
+    )) as string
+    expect(label).toContain('Recently read')
+    const cards = (await view.evaluate(`
+      (() => {
+        const els = [...document.querySelectorAll('[data-entry-id]')]
+        return { n: els.length, read: els.filter((e) => e.className.includes('bg-gray-100')).length }
+      })()
+    `)) as { n: number; read: number }
+    expect(cards.n).toBeGreaterThan(0)
+    expect(cards.read).toBe(cards.n)
+
+    // The read mode is a mode, not a trap.
+    await view.click('[data-testid="read-mode-back"]')
+    await view.evaluate(
+      until(`return document.querySelector('[data-testid="read-mode-back"]') ? 0 : 1`),
+    )
+
+    // Leave and re-enter from the sidebar: ordinary navigation, unread only.
+    await view.click('[data-testid="home-link"]')
+    await view.evaluate(until('return location.pathname === "/" ? 1 : 0'))
+    const href = (await view.evaluate(`
+      (() => {
+        const a = [...document.querySelectorAll('a')].find((x) => (x.getAttribute('href') ?? '').includes('feed='))
+        if (!a) return ''
+        a.click()
+        return a.getAttribute('href') ?? ''
+      })()
+    `)) as string
+    expect(href).toContain('feed=')
+    await view.evaluate(until('return location.search.includes("feed=") ? 1 : 0'))
+    const noBar = await view.evaluate(
+      until(`return document.querySelector('[data-testid="read-mode-back"]') ? 0 : 1`),
+    )
+    expect(noBar).toBe(1)
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
+it('the bottom link and the menu command open the recently-read mode', async () => {
+  // An all-read feed makes the unread window empty and exhausted, so the
+  // bottom link is present without paging through it first.
+  const seed = openDatabase(fixtureDbPath)
+  seed.sqlite.run('UPDATE entries SET read_at = published_at, removed_at = NULL')
+  seed.sqlite.close()
+
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await view.navigate(`${BASE}/?feed=${fixtureFeedId()}`)
+    const bottom = await view.evaluate(
+      until(`return document.querySelector('[data-testid="read-mode-open"]') ? 1 : 0`),
+    )
+    expect(bottom).toBeTruthy()
+    await view.evaluate(`document.querySelector('[data-testid="read-mode-open"]').click()`)
+    await view.evaluate(
+      until(`return document.querySelector('[data-testid="read-mode-back"]') ? 1 : 0`),
+    )
+
+    await view.click('[data-testid="feed-menu-trigger"]')
+    await view.evaluate(
+      until(`return document.querySelector('[data-testid="feed-menu-recent"]') ? 1 : 0`),
+    )
+    const label = (await view.evaluate(
+      `document.querySelector('[data-testid="feed-menu-recent"]').textContent.trim()`,
+    )) as string
+    expect(label).toBe('Back to unread')
+    await view.evaluate(`document.querySelector('[data-testid="feed-menu-recent"]').click()`)
+    await view.evaluate(
+      until(`return document.querySelector('[data-testid="read-mode-back"]') ? 0 : 1`),
+    )
+
+    await view.click('[data-testid="feed-menu-trigger"]')
+    await view.evaluate(
+      until(
+        `const b = document.querySelector('[data-testid="feed-menu-recent"]'); return b && b.textContent.trim() === 'Recently read' ? 1 : 0`,
+      ),
+    )
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
+it('recently read with nothing read falls back to unread, then retries', async () => {
+  // The mode is not a trap: an unread feed has no recent rows, so the window
+  // resolves to unread. Once a row is read, the explicit command retries and
+  // lands in the read mode.
+  restoreUnread()
+  const view = new Bun.WebView({ width: 1100, height: 1000 })
+  try {
+    await signIn(view)
+    await view.navigate(`${BASE}/?feed=${fixtureFeedId()}`)
+    await view.evaluate(
+      until('const n = document.querySelectorAll("[data-entry-id]").length; return n > 0 ? 1 : 0'),
+    )
+
+    const openRecent = async (): Promise<void> => {
+      await view.click('[data-testid="feed-menu-trigger"]')
+      await view.evaluate(
+        until(`return document.querySelector('[data-testid="feed-menu-recent"]') ? 1 : 0`),
+      )
+      await view.evaluate(`document.querySelector('[data-testid="feed-menu-recent"]').click()`)
+    }
+
+    await openRecent()
+    // Nothing read: the window is the ordinary unread list, with no mode bar.
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    const fallback = (await view.evaluate(`
+      (() => ({
+        bar: !!document.querySelector('[data-testid="read-mode-back"]'),
+        n: document.querySelectorAll('[data-entry-id]').length,
+      }))()
+    `)) as { bar: boolean; n: number }
+    expect(fallback.bar).toBe(false)
+    expect(fallback.n).toBeGreaterThan(0)
+
+    // Read the card you are looking at, then retry the mode explicitly.
+    await view.press('m')
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    await openRecent()
+    const bar = await view.evaluate(
+      until(`return document.querySelector('[data-testid="read-mode-back"]') ? 1 : 0`),
+    )
+    expect(bar).toBeTruthy()
+    const rows = (await view.evaluate(`
+      (() => {
+        const cards = [...document.querySelectorAll('[data-entry-id]')]
+        return JSON.stringify({
+          n: cards.length,
+          read: cards.filter((c) => c.className.includes('bg-gray-100')).length,
+        })
+      })()
+    `)) as string
+    const report = JSON.parse(rows) as { n: number; read: number }
+    expect(report.n).toBeGreaterThan(0)
+    expect(report.read).toBe(report.n)
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
+it('list view: j and k step one row, even when rows are shorter than the read line', async () => {
+  // A collapsed row is shorter than the scroll pass's 15% line on a tall
+  // window. The nav anchor must follow the card at the pane's top edge, or the
+  // line points below it: j skips rows and k re-targets the row already at the
+  // top, so k appears dead.
+  restoreUnread()
+  const prefs = openDatabase(fixtureDbPath)
+  const feed = prefs.sqlite.query('SELECT id, user_id FROM feeds LIMIT 1').get() as {
+    id: string
+    user_id: string
+  }
+  prefs.sqlite.run(
+    'INSERT INTO user_prefs (user_id, scope, prefs) VALUES (?, ?, ?) ON CONFLICT (user_id, scope) DO UPDATE SET prefs = excluded.prefs',
+    [feed.user_id, `feed:${feed.id}`, JSON.stringify({ viewMode: 'list' })],
+  )
+  prefs.sqlite.close()
+
+  const view = new Bun.WebView({ width: 1100, height: 1400 })
+  try {
+    await signIn(view)
+    await openFeedView(view)
+    // The list mode arrives with the prefs; wait for the rows to collapse.
+    await view.evaluate(
+      until(`const c = document.querySelector('[data-entry-id]')
+        return c && c.getBoundingClientRect().height < 200 ? 1 : 0`),
+    )
+    const at = `(() => {
+      const el = document.querySelector('[data-testid="entry-scroll"]')
+      const pane = el.getBoundingClientRect()
+      const cards = [...document.querySelectorAll('[data-entry-id]')]
+      const index = cards.findIndex((c) => c.getBoundingClientRect().bottom > pane.top + 1)
+      const card = cards[index]
+      return JSON.stringify({
+        index,
+        row: Math.round(cards[0].getBoundingClientRect().height),
+        readLine: Math.round(el.clientHeight * 0.15),
+        offset: card ? Math.round(card.getBoundingClientRect().top - pane.top) : null,
+      })
+    })()`
+    const measure = async () =>
+      JSON.parse((await view.evaluate(at)) as string) as {
+        index: number
+        row: number
+        readLine: number
+        offset: number | null
+      }
+    const key = async (k: string) => {
+      await view.press(k)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      return measure()
+    }
+
+    const start = await measure()
+    // The precondition that used to break the line-based anchor.
+    expect(start.row).toBeLessThan(start.readLine)
+    expect(start.index).toBe(0)
+
+    // List view does not auto-read, so the first press has nothing to "take"
+    // and must advance rather than sit still.
+    expect((await key('j')).index).toBe(1)
+    expect((await key('j')).index).toBe(2)
+    expect((await key('j')).index).toBe(3)
+    const back1 = await key('k')
+    expect(back1.index).toBe(2)
+    expect(back1.offset).toBe(0)
+    const back2 = await key('k')
+    expect(back2.index).toBe(1)
+    expect(back2.offset).toBe(0)
+  } finally {
+    await view.close()
+    const cleanup = openDatabase(fixtureDbPath)
+    cleanup.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', [`feed:${feed.id}`])
+    cleanup.sqlite.close()
+  }
+}, 60_000)
+
+it('recently read: the bar sits above the pane, and j/k/m act on the same list', async () => {
+  // The mode bar must not live inside the scroll pane (a sticky overlay covered
+  // the top of every article). With it outside, a jump lands the card at the
+  // visible top exactly as an ordinary view does. A manual un-read keeps the
+  // card in place: the window is fetched once, not re-read on every write.
+  const seed = openDatabase(fixtureDbPath)
+  seed.sqlite.run('UPDATE entries SET read_at = published_at, removed_at = NULL')
+  seed.sqlite.close()
+
+  const view = new Bun.WebView({ width: 1100, height: 1100 })
+  try {
+    await signIn(view)
+    await view.navigate(`${BASE}/?feed=${fixtureFeedId()}`)
+    await view.evaluate(
+      until(`return document.querySelector('[data-testid="read-mode-open"]') ? 1 : 0`),
+    )
+    await view.evaluate(`document.querySelector('[data-testid="read-mode-open"]').click()`)
+    await view.evaluate(
+      until(`return document.querySelector('[data-testid="read-mode-back"]') ? 1 : 0`),
+    )
+    // Let the mode-change scroll reset land before the first keypress; a real
+    // press arrives on a later frame.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    const barInPane = (await view.evaluate(`
+      (() => {
+        const bar = document.querySelector('[data-testid="read-mode-back"]')?.parentElement
+        const pane = document.querySelector('[data-testid="entry-scroll"]')
+        return !!(bar && pane && pane.contains(bar))
+      })()
+    `)) as boolean
+    expect(barInPane).toBe(false)
+
+    const at = `(() => {
+      const el = document.querySelector('[data-testid="entry-scroll"]')
+      const pane = el.getBoundingClientRect()
+      const cards = [...document.querySelectorAll('[data-entry-id]')]
+      const index = cards.findIndex((c) => c.getBoundingClientRect().bottom > pane.top + 1)
+      const card = cards[index]
+      return JSON.stringify({
+        index,
+        id: card ? card.getAttribute('data-entry-id') : null,
+        offset: card ? Math.round(card.getBoundingClientRect().top - pane.top) : null,
+        top: Math.round(el.scrollTop),
+        unread: card ? !card.className.includes('bg-gray-100') : null,
+        n: cards.length,
+      })
+    })()`
+    const measure = async () =>
+      JSON.parse((await view.evaluate(at)) as string) as {
+        index: number
+        id: string | null
+        offset: number | null
+        top: number
+        unread: boolean | null
+        n: number
+      }
+    const key = async (k: string) => {
+      await view.press(k)
+      await new Promise((resolve) => setTimeout(resolve, 350))
+      return measure()
+    }
+
+    expect((await measure()).index).toBe(0)
+    // Every row is already read, so the first press has nothing to take.
+    const j1 = await key('j')
+    expect(j1.index).toBe(1)
+    expect(j1.offset).toBe(0) // lands at the pane's top, not under a bar
+    expect((await key('j')).index).toBe(2)
+    const back = await key('k')
+    expect(back.index).toBe(1)
+    expect(back.offset).toBe(0)
+
+    const before = await measure()
+    const after = await key('m')
+    expect(after.id).toBe(before.id) // the card did not vanish
+    expect(after.index).toBe(before.index)
+    expect(after.top).toBe(before.top) // the list did not jump
+    expect(after.n).toBe(before.n)
+    expect(after.unread).toBe(true) // the toggle landed in place
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
 it('the reading pane keeps its position across a reload', async () => {
   // The pane is an inner scroller and the document never scrolls, so the
   // browser restores nothing after a reload (and Android WebView has the same
@@ -1858,12 +2202,12 @@ it('a reload from a stale cached document cannot resurrect read entries', async 
     const db = openDatabase(fixtureDbPath)
     const read = db.sqlite
       .query(
-        "SELECT id FROM entries WHERE feed_id = ? AND status = 'read' ORDER BY published_at LIMIT 1",
+        'SELECT id FROM entries WHERE feed_id = ? AND read_at IS NOT NULL ORDER BY published_at LIMIT 1',
       )
       .get(feedId) as { id: string } | null
     const unread = (
       db.sqlite
-        .query("SELECT count(*) AS n FROM entries WHERE feed_id = ? AND status = 'unread'")
+        .query('SELECT count(*) AS n FROM entries WHERE feed_id = ? AND read_at IS NULL')
         .get(feedId) as {
         n: number
       }

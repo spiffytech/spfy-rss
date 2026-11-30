@@ -1,7 +1,7 @@
 /**
  * Ingest one fetched feed into the DB: parse → hash identity → upsert.
  *
- * Resurrection guard: rows with `status='removed'` are never touched, and the
+ * Resurrection guard: rows with `removed_at` set are never touched, and the
  * UNIQUE(feed_id, hash) constraint closes the insert path — imported
  * tombstone stubs live inside the same mechanism.
  *
@@ -152,7 +152,6 @@ export function ingestFeedOutcome(opts: {
             publishedAt: item.publishedAt,
             createdAt: epochMs(now),
             changedAt: epochMs(now),
-            status: 'unread',
             starred: false,
             readingTime: estimateReadingTime(item.content),
             tags: item.tags,
@@ -164,7 +163,7 @@ export function ingestFeedOutcome(opts: {
       }
 
       // Soft-deleted rows win: a deleted entry never comes back.
-      if (existing.status === 'removed') continue
+      if (existing.removedAt !== null) continue
 
       if (differs(existing, item)) {
         const before = searchRowOf(sqlite, existing.id)

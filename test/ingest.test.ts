@@ -70,7 +70,7 @@ test('ingest inserts new entries as unread and indexes them for search', () => {
     freshnessMs: null,
   })
   const rows = handle.db.select().from(entries).all()
-  expect(rows.map((r) => r.status)).toEqual(['unread', 'unread'])
+  expect(rows.every((r) => r.readAt === null && r.removedAt === null)).toBe(true)
   expect(rows.find((r) => r.title === 'One')!.readingTime).toBe(1)
   const hits = handle.sqlite
     .query<{ rowid: number }, []>("SELECT rowid FROM entries_fts WHERE entries_fts MATCH 'alpha'")
@@ -135,7 +135,7 @@ test('removed entries never resurrect', () => {
   const { handle, feedId } = setup()
   const body = rssBody(item('g1', 'One', '<p>alpha</p>'))
   ingestFeedOutcome({ handle, feedId, outcome: ok(body), now: NOW })
-  handle.sqlite.run("UPDATE entries SET status = 'removed'")
+  handle.sqlite.run('UPDATE entries SET removed_at = changed_at')
   const result = ingestFeedOutcome({ handle, feedId, outcome: ok(body), now: NOW + 5_000 })
   expect(result).toEqual({
     kind: 'ok',
@@ -146,7 +146,7 @@ test('removed entries never resurrect', () => {
     siteUrl: 'https://a.example/',
     freshnessMs: null,
   })
-  expect(handle.db.select().from(entries).all()[0]!.status).toBe('removed')
+  expect(handle.db.select().from(entries).all()[0]!.removedAt).not.toBeNull()
 })
 
 test('errors bump parsing_error_count; a 304 or a success resets it', () => {

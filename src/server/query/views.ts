@@ -4,7 +4,7 @@
  * filter predicate and the counters share one definition of "visible", and
  * soft-deleted rows never appear anywhere.
  */
-import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 
 import type { EntriesFilter } from '../../shared/filter'
 import type { CategoryCount, EntrySummary, FeedInfo, FeedPanelResult } from '../../shared/types'
@@ -32,7 +32,10 @@ const entryColumns = {
   url: entries.url,
   author: entries.author,
   publishedAt: entries.publishedAt,
-  status: entries.status,
+  // The wire shape keeps `status`; the DB stores one nullable read timestamp.
+  status: sql<
+    'read' | 'unread'
+  >`CASE WHEN ${entries.readAt} IS NOT NULL THEN 'read' ELSE 'unread' END`,
   starred: entries.starred,
   content: sql<string>`COALESCE(${entries.content}, '')`,
   readingTime: entries.readingTime,
@@ -42,7 +45,7 @@ const entryColumns = {
 } as const
 
 /** Read rows sort after unread ones — the search view's primary key. */
-const bucketOf = () => sql`CASE WHEN ${entries.status} = 'read' THEN 1 ELSE 0 END`
+const bucketOf = () => sql`CASE WHEN ${entries.readAt} IS NOT NULL THEN 1 ELSE 0 END`
 
 import type { ViewCursor } from '../../shared/types'
 export type { ViewCursor }
@@ -52,14 +55,14 @@ function visibilityConditions(
   filter: EntriesFilter,
 ): { where: SQL[]; order: SQL; bucketFirst: boolean } {
   const isSearch = (filter.search ?? '') !== ''
-  const where: SQL[] = [eq(entries.userId, userId), sql`${entries.status} <> 'removed'`]
+  const where: SQL[] = [eq(entries.userId, userId), isNull(entries.removedAt)]
 
   // Search spans both buckets by default (the old app's search did); plain
   // views follow hideReadItems (default: unread only).
   const hideRead = isSearch
     ? filter.searchStatus === 'unread'
     : (filter.hideReadItems ?? DEFAULT_HIDE_READ_ITEMS)
-  if (hideRead) where.push(eq(entries.status, 'unread'))
+  if (hideRead) where.push(isNull(entries.readAt))
   if (filter.starred === true) where.push(eq(entries.starred, true))
   if (filter.feedId) where.push(eq(entries.feedId, filter.feedId as FeedId))
   if (filter.categoryId) {
@@ -141,6 +144,37 @@ export function queryView(
   return { entries: page, nextCursor }
 }
 
+/**
+ * The "Recently read" mode: the most recently read entries for one view,
+ * newest read first. Deliberately independent of the feed's publish sort and
+ * fixed at one window — it is a recent snapshot, not a read archive.
+ */
+export function queryRecentReads(
+  db: Db,
+  opts: { userId: UserId; filter: EntriesFilter; limit?: number },
+): EntrySummary[] {
+  const where: SQL[] = [
+    eq(entries.userId, opts.userId),
+    isNotNull(entries.readAt),
+    isNull(entries.removedAt),
+  ]
+  if (opts.filter.starred === true) where.push(eq(entries.starred, true))
+  if (opts.filter.feedId) where.push(eq(entries.feedId, opts.filter.feedId as FeedId))
+  if (opts.filter.categoryId) {
+    where.push(
+      sql`${entries.feedId} IN (SELECT id FROM feeds WHERE category_id = ${opts.filter.categoryId})`,
+    )
+  }
+  return db
+    .select(entryColumns)
+    .from(entries)
+    .innerJoin(feeds, eq(entries.feedId, feeds.id))
+    .where(and(...where))
+    .orderBy(desc(entries.readAt), desc(entries.id))
+    .limit(opts.limit ?? VIEW_PAGE_SIZE)
+    .all()
+}
+
 /** The only fields a mutation changes: what the client applies in place of
  *  re-reading the window it is showing. */
 export type WrittenRow = { id: EntryId; status: 'read' | 'unread'; starred: boolean }
@@ -152,16 +186,21 @@ export type WrittenRow = { id: EntryId; status: 'read' | 'unread'; starred: bool
 export function writtenRows(db: Db, opts: { userId: UserId; ids: EntryId[] }): WrittenRow[] {
   if (opts.ids.length === 0) return []
   return db
-    .select({ id: entries.id, status: entries.status, starred: entries.starred })
+    .select({ id: entries.id, readAt: entries.readAt, starred: entries.starred })
     .from(entries)
     .where(
       and(
         eq(entries.userId, opts.userId),
         inArray(entries.id, opts.ids),
-        sql`${entries.status} <> 'removed'`,
+        isNull(entries.removedAt),
       ),
     )
-    .all() as WrittenRow[]
+    .all()
+    .map((row) => ({
+      id: row.id,
+      status: row.readAt === null ? 'unread' : 'read',
+      starred: row.starred,
+    }))
 }
 
 /** Sidebar snapshot: feeds, categories with totals, and per-feed unread counts. */
@@ -192,13 +231,7 @@ export function panel(
     .select({ feedId: entries.feedId, count: sql<number>`count(*)` })
     .from(entries)
     .innerJoin(feeds, eq(entries.feedId, feeds.id))
-    .where(
-      and(
-        eq(entries.userId, opts.userId),
-        eq(entries.status, 'unread'),
-        sql`${entries.status} <> 'removed'`,
-      ),
-    )
+    .where(and(eq(entries.userId, opts.userId), isNull(entries.readAt), isNull(entries.removedAt)))
     .groupBy(entries.feedId)
     .all()
 

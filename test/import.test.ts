@@ -150,7 +150,7 @@ describe('Miniflux import', () => {
     expect(feed.etagHeader).toBe('W/"x"')
   })
 
-  test('tombstones become status=removed stubs — the resurrection guard', () => {
+  test('tombstones become removed_at stubs — the resurrection guard', () => {
     const { handle, dumpDir, prefsDbPath } = setup()
     loadFromDump({ handle, dumpDir, prefsDbPath, now: 9999 })
     const stub = handle.db
@@ -158,7 +158,7 @@ describe('Miniflux import', () => {
       .from(entries)
       .all()
       .find((e) => e.hash === 'h-deleted')!
-    expect(stub.status).toBe('removed')
+    expect(stub.removedAt).not.toBeNull()
     expect(stub.content).toBe('')
     expect(stub.title).toBe('')
     expect(stub.publishedAt).toBe(epochMs(6000)) // deleted_at seeds the stub's times
@@ -238,7 +238,7 @@ describe('verification gate boundaries', () => {
   test('status and published ranges are compared against the source', () => {
     const { handle, dumpDir, prefsDbPath } = setup()
     loadFromDump({ handle, dumpDir, prefsDbPath, now: 9999 })
-    handle.sqlite.run("UPDATE entries SET status = 'removed' WHERE hash = 'h1'")
+    handle.sqlite.run("UPDATE entries SET removed_at = changed_at WHERE hash = 'h1'")
     const report = verifyImport({ handle, dumpDir })
     expect(report.pass).toBe(false)
     expect(report.problems.some((p) => p.startsWith("status 'unread'"))).toBe(true)
@@ -328,14 +328,14 @@ describe('import load boundaries', () => {
     expect(entry.content).toBe('')
     expect(entry.createdAt).toBe(epochMs(500))
     expect(entry.changedAt).toBe(epochMs(500))
-    expect(entry.status).toBe('unread')
+    expect(entry.readAt).toBeNull()
     expect(entry.starred).toBe(false)
     expect(entry.readingTime).toBe(0)
     expect(entry.tags).toEqual([])
     expect(idTimestamp(entry.id)).toBe(epochMs(500))
 
     const stub = allEntries.find((e) => e.hash === 'ht')!
-    expect(stub.status).toBe('removed')
+    expect(stub.removedAt).not.toBeNull()
     expect(stub.tags).toEqual([])
     expect(stub.publishedAt).toBe(epochMs(9999)) // no deleted_at: the run clock seeds it
   })

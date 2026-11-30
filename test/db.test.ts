@@ -127,13 +127,13 @@ describe('schema + migrations', () => {
   test('UNIQUE(feed_id, hash) is the resurrection guard: a removed entry cannot be re-inserted', () => {
     const { db, sqlite, userId, feedId } = seed()
     db.insert(entries).values(entryValues(feedId, userId)).run()
-    sqlite.run("UPDATE entries SET status = 'removed'")
+    sqlite.run('UPDATE entries SET removed_at = changed_at')
     expect(() => db.insert(entries).values(entryValues(feedId, userId)).run()).toThrow()
     // the soft-deleted row is still there, still matching
     const row = sqlite
-      .query<{ status: string }, SQLQueryBindings[]>('SELECT status FROM entries')
+      .query<{ removed_at: number | null }, SQLQueryBindings[]>('SELECT removed_at FROM entries')
       .get()!
-    expect(row.status).toBe('removed')
+    expect(row.removed_at).not.toBeNull()
   })
 
   test('foreign keys are enforced', () => {

@@ -1,9 +1,10 @@
-import { Loading, Show, createEffect, createMemo, createSignal, onSettled } from 'solid-js'
+import { Loading, Show, createEffect, createMemo, createSignal, onSettled, refresh } from 'solid-js'
 import { useLocation } from '@solidjs/router'
 
 import { filterIdentity, hasView as sharedHasView, parseFilterFromUrl } from '../shared/filter'
 import type { EntriesFilter } from '../shared/filter'
 import { attachKeyboard } from '../lib/keyboard'
+import { watchNavIntent } from '../lib/nav-intent'
 import { createReader } from '../lib/reader'
 import { ReaderContext } from '../lib/reader-context'
 import { Delayed } from '../components/Delayed'
@@ -64,11 +65,17 @@ export const ReaderPage = () => {
     const stopKeys = attachKeyboard(r, () => {
       setViewMode(r.effectiveViewMode() === 'expanded' ? 'list' : 'expanded')
     })
+    const stopIntent = watchNavIntent()
     const stopIdle = r.startIdleRefresh()
     const stopScroll = watchScroll(r)
+    // A back/forward full load cannot be seen by the server: the document
+    // arrives unread-only, and the client asks for the mode the navigation
+    // intent selected.
+    if (r.page.requestedMode !== r.session.mode) refresh(r.page)
     const stopMemory = installScrollMemory({
       viewKey: r.viewKey,
       ensureEntry: r.ensureEntry,
+      shouldRestore: () => r.session.mode !== 'recent',
     })
     // The drawer only exists on mobile; on desktop the sidebar is a column
     // that is always there, so the same gesture must not write the signal.
@@ -83,6 +90,7 @@ export const ReaderPage = () => {
 
     return () => {
       stopKeys()
+      stopIntent()
       stopIdle()
       stopScroll()
       stopMemory()
@@ -121,17 +129,20 @@ export const ReaderPage = () => {
   // seed them would be an untracked read, so the seed happens in the effect.
   let lastViewKey: string | undefined
   let lastGen: number | undefined
+  let lastMode: string | undefined
   createEffect(
-    () => [r.viewKey(), r.session.listGen] as const,
-    ([key, gen]) => {
+    () => [r.viewKey(), r.session.listGen, r.page.mode] as const,
+    ([key, gen, mode]) => {
       if (lastViewKey === undefined) {
         lastViewKey = key
         lastGen = gen
+        lastMode = mode
         return
       }
-      if (key === lastViewKey && gen === lastGen) return
+      if (key === lastViewKey && gen === lastGen && mode === lastMode) return
       lastViewKey = key
       lastGen = gen
+      lastMode = mode
       if (scrollEl) scrollEl.scrollTop = 0
     },
   )
@@ -284,19 +295,38 @@ export const ReaderPage = () => {
               aria-hidden="true"
             />
 
-            <div
-              ref={(element) => {
-                scrollEl = element
-              }}
-              class="overflow-y-auto min-h-0"
-              data-testid="entry-scroll"
-            >
-              {/* No identity filter means no view: the home page is a set of links,
-              not a list of entries. Everything below it in this component only
-              makes sense once a feed, category, section or search is chosen. */}
-              <Show when={hasView()} fallback={<Home />}>
-                <EntryList />
+            <div class="flex flex-col min-h-0 min-w-0">
+              {/* The mode bar is chrome, not list content: it sits above the
+                  scroll pane in normal flow. A sticky overlay inside the pane
+                  would cover the top of every article, and the first `j` would
+                  scroll by its height. */}
+              <Show when={hasView() && r.page.mode === 'recent'}>
+                <div class="flex items-center justify-between gap-2 px-2 py-2 border-b border-gray-200">
+                  <button
+                    type="button"
+                    data-testid="read-mode-back"
+                    class="min-h-11 px-2 text-sm text-cyan-700 hover:text-cyan-900 cursor-pointer"
+                    onClick={() => r.setReadMode('unread')}
+                  >
+                    ← Back to unread
+                  </button>
+                  <span class="text-xs text-gray-500">Recently read</span>
+                </div>
               </Show>
+              <div
+                ref={(element) => {
+                  scrollEl = element
+                }}
+                class="overflow-y-auto min-h-0 flex-1"
+                data-testid="entry-scroll"
+              >
+                {/* No identity filter means no view: the home page is a set of links,
+                not a list of entries. Everything below it in this component only
+                makes sense once a feed, category, section or search is chosen. */}
+                <Show when={hasView()} fallback={<Home />}>
+                  <EntryList />
+                </Show>
+              </div>
             </div>
           </div>
         </div>

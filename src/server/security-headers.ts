@@ -18,7 +18,14 @@ export const SECURITY_HEADERS = {
   'referrer-policy': 'strict-origin-when-cross-origin',
 } as const
 
+/**
+ * Applies the defaults above, leaving alone any header the handler already
+ * chose. A handler that answers with a stricter policy than the app's (a feed
+ * icon carries a `sandbox` CSP) must not have it overwritten on the way out.
+ */
 export const withSecurityHeaders = (response: Response): Response => {
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(name, value)
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+    if (!response.headers.has(name)) response.headers.set(name, value)
+  }
   return response
 }

@@ -187,9 +187,11 @@ test('feed icons opt into a day of private caching', async () => {
   expect(icon?.headers.get('content-type')).toBe('image/png')
 })
 
-test('an icon that is not a plain image is served as a download, not as itself', async () => {
-  // A feed-declared icon is untrusted bytes with an untrusted type label: an
-  // SVG rendered as a document would run its script in this origin.
+test('an SVG icon is served as SVG, under a policy that neuters it as a document', async () => {
+  // A feed-declared icon is untrusted bytes with an untrusted type label. It is
+  // safe in <img> (an isolated rendering context) but not when navigated to,
+  // where it would be a document in this origin. The response header is what
+  // makes both paths safe, so the icon can keep its real type and render.
   const handle = openDatabase(dbPath)
   const owner = handle.sqlite.query('SELECT id FROM users LIMIT 1').get() as { id: string }
   const feedId = newFeedId(epochMs(NOW))
@@ -202,6 +204,40 @@ test('an icon that is not a plain image is served as a download, not as itself',
     iconId,
     'image/svg+xml',
     new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>'),
+  ])
+  handle.sqlite.run('INSERT INTO feed_icons (feed_id, icon_id) VALUES (?, ?)', [feedId, iconId])
+  handle.sqlite.close()
+
+  const icon = await api(`/api/icons/${feedId}`)
+  expect(icon?.status).toBe(200)
+  expect(icon?.headers.get('content-type')).toBe('image/svg+xml')
+  expect(icon?.headers.get('content-disposition')).toBeNull()
+  const policy = icon?.headers.get('content-security-policy') ?? ''
+  expect(policy).toContain("default-src 'none'")
+  expect(policy).toContain('sandbox')
+  // The app's own policy is a default, not an override: a handler's stricter one survives.
+  expect(policy).toContain("frame-ancestors 'self'")
+
+  // And it survives the middleware, which is where the app-wide headers land.
+  const throughMiddleware = await runMiddleware(`/api/icons/${feedId}`, { cookie })
+  expect(throughMiddleware.headers.get('content-type')).toBe('image/svg+xml')
+  expect(throughMiddleware.headers.get('content-security-policy')).toBe(policy)
+  expect(throughMiddleware.headers.get('x-content-type-options')).toBe('nosniff')
+})
+
+test('an icon of a non-image type is served as a download, not as itself', async () => {
+  const handle = openDatabase(dbPath)
+  const owner = handle.sqlite.query('SELECT id FROM users LIMIT 1').get() as { id: string }
+  const feedId = newFeedId(epochMs(NOW))
+  handle.sqlite.run(
+    'INSERT INTO feeds (id, user_id, title, feed_url, created_at) VALUES (?, ?, ?, ?, ?)',
+    [feedId, owner.id, 'HTML feed', 'https://example.com/html-feed', NOW],
+  )
+  const iconId = newIconId(epochMs(NOW))
+  handle.sqlite.run('INSERT INTO icons (id, mime_type, data) VALUES (?, ?, ?)', [
+    iconId,
+    'text/html',
+    new TextEncoder().encode('<script>alert(1)</script>'),
   ])
   handle.sqlite.run('INSERT INTO feed_icons (feed_id, icon_id) VALUES (?, ?)', [feedId, iconId])
   handle.sqlite.close()

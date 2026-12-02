@@ -146,25 +146,47 @@ const feedIcon = (feedId: string) =>
     .get()
 
 /**
- * A feed-declared icon is untrusted bytes with an untrusted type label. An
- * image the browser renders as an image is inert, but a script-capable type
- * (SVG) navigated to directly becomes a document in this origin — so anything
- * that is not a plain image leaves as a download instead.
+ * A feed-declared icon is untrusted bytes with an untrusted type label, and the
+ * URL reaches the browser two ways: as an `<img src>`, where the bytes are
+ * dropped into an isolated rendering context that runs nothing and fetches
+ * nothing, and as a direct navigation, where they become a same-origin
+ * *document*. Only the second way is dangerous, and only for SVG, which can
+ * carry script. Denying SVG helps neither: it broke HN's icon while leaving the
+ * document risk to be handled some other way.
+ *
+ * So the image types ship as themselves, and SVG ships with a policy that holds
+ * even in the document case: no script, no fetch, no origin (`sandbox`). A type
+ * that is not an image at all leaves as a download; nothing in the app wants
+ * those bytes as a resource.
  */
-const isPlainImage = (mimeType: string): boolean => {
-  const type = mimeType.toLowerCase()
-  return type.startsWith('image/') && !type.startsWith('image/svg')
+const ICON_SVG_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'"
+
+/** How one stored icon leaves: as itself, as a sandboxed SVG, or as a file. */
+const iconServing = (
+  mimeType: string,
+): { contentType: string; headers: Record<string, string> } => {
+  const declared = mimeType.toLowerCase().trim()
+  const type = declared.split(';')[0]!.trim()
+  if (type === 'image/svg+xml') {
+    return { contentType: declared, headers: { 'content-security-policy': ICON_SVG_CSP } }
+  }
+  if (type.startsWith('image/')) return { contentType: declared, headers: {} }
+  return {
+    contentType: 'application/octet-stream',
+    headers: { 'content-disposition': 'attachment' },
+  }
 }
 
 const iconResponse = (feedId: string, user: SessionUser | null): Response => {
   if (!user) return new Response('not authenticated', { status: 401, headers: NO_STORE })
   const row = feedIcon(feedId)
   if (!row) return new Response('no icon', { status: 404, headers: NO_STORE })
-  const serveable = isPlainImage(row.mimeType)
+  const serving = iconServing(row.mimeType)
   return new Response(new Uint8Array(row.data), {
     headers: {
-      'content-type': serveable ? row.mimeType : 'application/octet-stream',
-      ...(serveable ? {} : { 'content-disposition': 'attachment' }),
+      'content-type': serving.contentType,
+      ...serving.headers,
       // Deliberately cacheable: a favicon is a stable public asset, and the feed
       // id is unguessable. The URL does not change when the bytes do, so no
       // `immutable` — the day is the freshness bound, not a promise forever.

@@ -21,7 +21,9 @@ import { parseFeedBody, type ParsedItem } from './parse'
 import { ensureSubscribed } from '../websub'
 import type { FetchOutcome } from './transport'
 import { fetchFeed } from './transport'
+import { isYouTubeFeedUrl } from '../../lib/display/youtube'
 import { ensureFeedIcon } from './icons'
+import { enrichYouTubeDurations } from './youtube-duration'
 
 export type IngestResult =
   | {
@@ -45,12 +47,24 @@ function searchRowOf(sqlite: Database, id: EntryId): SearchRow {
   return row
 }
 
+/**
+ * A media:description fallback (YouTube) may fill an empty body or refresh a
+ * body that came from the same fallback. It must not replace a richer stored
+ * body — the BazQux import carries an iframe and a time caption that the feed
+ * itself does not describe.
+ */
+function contentChanged(existing: typeof entries.$inferSelect, item: ParsedItem): boolean {
+  if (existing.content === item.content) return false
+  if (item.contentFromMedia && existing.content !== '' && !existing.contentFromMedia) return false
+  return true
+}
+
 function differs(existing: typeof entries.$inferSelect, item: ParsedItem): boolean {
   return (
     existing.title !== item.title ||
     existing.url !== item.url ||
     existing.author !== item.author ||
-    existing.content !== item.content ||
+    contentChanged(existing, item) ||
     JSON.stringify(existing.tags) !== JSON.stringify(item.tags)
   )
 }
@@ -149,6 +163,7 @@ export function ingestFeedOutcome(opts: {
             url: item.url,
             author: item.author,
             content: item.content,
+            contentFromMedia: item.contentFromMedia,
             publishedAt: item.publishedAt,
             createdAt: epochMs(now),
             changedAt: epochMs(now),
@@ -167,16 +182,20 @@ export function ingestFeedOutcome(opts: {
 
       if (differs(existing, item)) {
         const before = searchRowOf(sqlite, existing.id)
+        const bodyChanged = contentChanged(existing, item)
         db.update(entries)
           .set({
             title: item.title,
             url: item.url,
             author: item.author,
-            content: item.content,
             tags: item.tags,
             changedAt: epochMs(now),
-            ...(existing.content !== item.content
-              ? { readingTime: estimateReadingTime(item.content) }
+            ...(bodyChanged
+              ? {
+                  content: item.content,
+                  contentFromMedia: item.contentFromMedia,
+                  readingTime: estimateReadingTime(item.content),
+                }
               : {}),
           })
           .where(eq(entries.id, existing.id))
@@ -247,6 +266,21 @@ export async function fetchAndIngest(opts: {
     now: opts.now,
   })
   if (result.kind === 'ok') {
+    // YouTube's feed has no duration, so new videos are measured out of band.
+    // Fire-and-forget: a slow YouTube must not delay the poll (or the icon).
+    // The 30-day window retries recent failures without re-walking the corpus.
+    if (isYouTubeFeedUrl(feed.feedUrl)) {
+      const now = opts.now ?? Date.now()
+      void enrichYouTubeDurations({
+        handle: opts.handle,
+        feedId: opts.feedId,
+        publishedSince: epochMs(now - 30 * 86_400_000),
+        // A newly subscribed feed can have a window of unchecked videos; take
+        // them a few polls at a time rather than bursting YouTube.
+        limit: 50,
+        delayMs: 100,
+      }).catch(() => {})
+    }
     const siteOrigin = safeOrigin(result.siteUrl ?? feed.siteUrl ?? feed.feedUrl)
     await ensureFeedIcon({
       handle: opts.handle,

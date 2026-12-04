@@ -33,6 +33,7 @@ import {
   type FeedId,
   type UserId,
 } from '../../shared/ids'
+import { isYouTubeFeedUrl, youTubeTimeFromContent } from '../../lib/display/youtube'
 import type { ReaderHandle } from '../db'
 import { categories, entries, feedIcons, feeds, icons, userPrefs, users } from '../db/schema'
 import { rebuildEntrySearch } from '../db/search-sync'
@@ -141,6 +142,7 @@ export function loadFromDump(opts: {
     }
 
     // --- feeds (natural key: user + feed_url) ---
+    const youTubeFeedIds = new Set<FeedId>()
     for (const row of readRows(opts.dumpDir, 'feeds', mfFeed)) {
       const userId = userMap.get(row.user_id)
       const categoryId = categoryMap.get(row.category_id)
@@ -153,6 +155,7 @@ export function loadFromDump(opts: {
       if (existing) {
         feedMap.set(row.id, existing.id)
         feedOwner.set(row.id, userId)
+        if (isYouTubeFeedUrl(row.feed_url)) youTubeFeedIds.add(existing.id)
         continue
       }
       const id = newFeedId(epochMs(row.created_at ?? row.checked_at ?? now))
@@ -173,6 +176,7 @@ export function loadFromDump(opts: {
         .run()
       feedMap.set(row.id, id)
       feedOwner.set(row.id, userId)
+      if (isYouTubeFeedUrl(row.feed_url)) youTubeFeedIds.add(id)
       report.feeds++
     }
 
@@ -206,6 +210,12 @@ export function loadFromDump(opts: {
           removedAt: status === 'removed' ? epochMs(row.changed_at ?? row.published_at) : null,
           starred: row.starred === true,
           readingTime: row.reading_time ?? 0,
+          // BazQux wrote the length into the body; keep it queryable. Only
+          // YouTube feeds: a blog post with a "Time: 1:23" caption is not a
+          // video length.
+          durationSeconds: youTubeFeedIds.has(feedId)
+            ? youTubeTimeFromContent(row.content ?? '')
+            : null,
           tags: row.tags ?? [],
         })
         .onConflictDoNothing()

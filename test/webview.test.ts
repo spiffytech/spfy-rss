@@ -3103,3 +3103,96 @@ it('a swipe right opens the mobile drawer; a left swipe closes it', async () => 
     await view.close()
   }
 }, 60_000)
+
+it('YouTube entries show the video length in the collapsed row and the description', async () => {
+  const now = Date.now()
+  const setup = openDatabase(fixtureDbPath)
+  const owner = setup.sqlite.query('SELECT user_id FROM feeds LIMIT 1').get() as {
+    user_id: string
+  }
+  const feedId = newFeedId(epochMs(now))
+  const entryId = newEntryId(epochMs(now))
+  setup.sqlite.run(
+    `INSERT INTO feeds (id, user_id, category_id, title, feed_url, site_url, created_at)
+     VALUES (?, ?, (SELECT id FROM categories LIMIT 1), ?, ?, ?, ?)`,
+    [
+      feedId,
+      owner.user_id,
+      'YouTube',
+      'https://www.youtube.com/feeds/videos.xml?channel_id=UCtest',
+      'https://www.youtube.com/',
+      now,
+    ],
+  )
+  setup.sqlite.run(
+    `INSERT INTO entries (id, user_id, feed_id, hash, title, url, content,
+       published_at, created_at, changed_at, duration_seconds)
+     VALUES (?, ?, ?, 'yt-duration-test', ?, ?, ?, ?, ?, ?, 942)`,
+    [
+      entryId,
+      owner.user_id,
+      feedId,
+      'A YouTube video',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      '<p>First line.</p><p>Second line.</p>',
+      now,
+      now,
+      now,
+    ],
+  )
+  setup.sqlite.run(
+    `INSERT INTO user_prefs (user_id, scope, prefs) VALUES (?, ?, ?)
+     ON CONFLICT (user_id, scope) DO UPDATE SET prefs = excluded.prefs`,
+    [owner.user_id, `feed:${feedId}`, JSON.stringify({ viewMode: 'list' })],
+  )
+  setup.sqlite.close()
+
+  const view = new Bun.WebView({ width: 1100, height: 900 })
+  try {
+    await signIn(view)
+    await view.navigate(`${BASE}/?feed=${feedId}`)
+    await view.evaluate(
+      until(`return document.querySelectorAll('[data-entry-id]').length > 0 ? 1 : 0`),
+    )
+
+    // Collapsed: the row carries the length, and no body is mounted.
+    const collapsed = (await view.evaluate(`
+      (() => {
+        const card = document.querySelector('[data-entry-id]')
+        return JSON.stringify({
+          text: card.innerText.replace(/\\s+/g, ' ').trim(),
+          hasBody: !!card.querySelector('.reading'),
+        })
+      })()
+    `)) as string
+    const row = JSON.parse(collapsed) as { text: string; hasBody: boolean }
+    expect(row.text).toContain('Time: 15:42')
+    expect(row.hasBody).toBe(false)
+
+    // Expanded: the same length heads the description, then the body text.
+    await view.evaluate(`document.querySelector('[data-entry-id]').click()`)
+    await view.evaluate(until(`return document.querySelector('.reading') ? 1 : 0`))
+    const body = (await view.evaluate(`
+      (() => {
+        const content = document.querySelector('.reading')
+        return JSON.stringify({
+          first: content.firstElementChild?.tagName.toLowerCase(),
+          time: content.querySelector('figcaption')?.textContent,
+          text: content.textContent,
+        })
+      })()
+    `)) as string
+    const expanded = JSON.parse(body) as { first: string; time: string; text: string }
+    expect(expanded.first).toBe('figcaption')
+    expect(expanded.time).toBe('Time: 15:42')
+    expect(expanded.text).toContain('First line.')
+    expect(expanded.text).toContain('Second line.')
+  } finally {
+    await view.close()
+    const cleanup = openDatabase(fixtureDbPath)
+    cleanup.sqlite.run('DELETE FROM entries WHERE id = ?', [entryId])
+    cleanup.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', [`feed:${feedId}`])
+    cleanup.sqlite.run('DELETE FROM feeds WHERE id = ?', [feedId])
+    cleanup.sqlite.close()
+  }
+}, 60_000)

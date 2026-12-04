@@ -144,6 +144,20 @@ export const entries = sqliteTable(
     starred: integer('starred', { mode: 'boolean' }).notNull().default(false),
     // MF-computed minutes; surfaced only when above the display threshold.
     readingTime: integer('reading_time').$type<number>().notNull().default(0),
+    /**
+     * YouTube video length in seconds, for entries from YouTube feeds. Null =
+     * not checked yet; -1 = checked and there is no duration (live, unavailable,
+     * or not a video). Displayed in the collapsed row and at the head of the
+     * description.
+     */
+    durationSeconds: integer('duration_seconds').$type<number>(),
+    /**
+     * True when `content` came from the feed's media:description fallback
+     * (YouTube). A re-fetch may refresh another media description, but must not
+     * replace a richer stored body (the BazQux import carries an iframe + time
+     * caption) with the plain description.
+     */
+    contentFromMedia: integer('content_from_media', { mode: 'boolean' }).notNull().default(false),
     tags: text('tags', { mode: 'json' }).$type<string[]>().notNull().default([]),
   },
   (t) => [

@@ -39,6 +39,7 @@ const entryColumns = {
   starred: entries.starred,
   content: sql<string>`COALESCE(${entries.content}, '')`,
   readingTime: entries.readingTime,
+  durationSeconds: entries.durationSeconds,
   feedBaseUrl: sql<string | null>`COALESCE(${feeds.siteUrl}, ${feeds.feedUrl})` as SQL<
     string | null
   >,

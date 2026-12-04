@@ -32,6 +32,12 @@ export type ParsedItem = {
   url: string | null
   author: string | null
   content: string
+  /**
+   * The body is the feed's media:description fallback (YouTube), not a real
+   * article body. Ingest may refresh another media description, but must not
+   * replace a richer stored body with it.
+   */
+  contentFromMedia: boolean
   publishedAt: EpochMs
   tags: string[]
 }
@@ -87,6 +93,35 @@ function truncateHtmlText(html: string, limit: number): string {
     .replace(/\s+/g, ' ')
     .trim()
   return text.slice(0, limit)
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/**
+ * media:description is plain text (YouTube's is the video description). Entry
+ * content is HTML, so preserve the line structure and make a stray `<` text
+ * rather than markup. Blank lines open paragraphs; single newlines break.
+ */
+function plainTextToHtml(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .split(/\n{2,}/)
+    .map((paragraph) => `<p>${escapeHtml(paragraph).replace(/\n/g, '<br>')}</p>`)
+    .join('')
+}
+
+/**
+ * YouTube's Atom feed carries the video description in media:group, not in
+ * atom content/summary. feedsmith exposes it as `media.groups[].description`.
+ */
+function mediaDescriptionOf(entry: Rec): string {
+  for (const group of arr(rec(entry.media).groups)) {
+    const text = textOf(rec(group).description).trim()
+    if (text !== '') return plainTextToHtml(text)
+  }
+  return ''
 }
 
 function stripControlChars(xml: string): string {
@@ -244,6 +279,7 @@ function parseRss(parsed: unknown, feedUrl: string, now: number, jitter: () => n
           personName(feed.webMaster ?? feed.webmaster),
         ].find((v) => v !== '') ?? null,
       content,
+      contentFromMedia: false,
       publishedAt: clampStoryDate(
         dateOf(m.item.pubDate ?? (first(m.dc.dates) || undefined)),
         now,
@@ -295,7 +331,7 @@ function parseAtom(
     const id = str(entry.id)
     const originalLink = firstAlternateLink(entry.links)
     const url = resolveUrl(siteUrl || feedUrl, originalLink)
-    const content = chooseContent({
+    const own = chooseContent({
       contentItems: [
         {
           type: textOf(entry.content).includes('<') ? 'text/html' : 'text/plain',
@@ -304,6 +340,11 @@ function parseAtom(
       ],
       summary: textOf(entry.summary),
     })
+    // YouTube's feed has neither atom content nor summary; its body is
+    // media:group/media:description. Use it only when the entry has no body of
+    // its own, so a feed that carries both keeps the richer one.
+    const media = own === '' ? mediaDescriptionOf(entry) : ''
+    const content = own !== '' ? own : media
     const author =
       htmlUnescape(
         arr(entry.authors)
@@ -320,6 +361,7 @@ function parseAtom(
       url: url === '' ? null : url,
       author,
       content,
+      contentFromMedia: media !== '',
       publishedAt: clampStoryDate(dateOf(entry.published ?? entry.updated), now, jitter),
       tags: arr(entry.categories)
         // Atom's category is the `term` attribute (feedsmith keeps its shape);
@@ -364,6 +406,7 @@ function parseRdf(parsed: unknown, feedUrl: string, now: number, jitter: () => n
         ],
         summary: description,
       }),
+      contentFromMedia: false,
       publishedAt: clampStoryDate(dateOf(first(dc.dates) || undefined), now, jitter),
       tags: [],
     }
@@ -416,6 +459,7 @@ function parseJson(
         ],
         summary,
       }),
+      contentFromMedia: false,
       publishedAt: clampStoryDate(dateOf(item.date_published ?? item.date_modified), now, jitter),
       tags: arr(item.tags)
         .map(str)

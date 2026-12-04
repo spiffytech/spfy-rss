@@ -9,7 +9,12 @@ import {
   toSanitizerConfig,
 } from '../src/lib/display/policy'
 import { usesAddImageTitle } from '../src/lib/display/rewrites'
-import { parseYouTubeUrl } from '../src/lib/display/youtube'
+import {
+  formatVideoDuration,
+  parseVideoTimeLabel,
+  parseYouTubeUrl,
+  youTubeTimeFromContent,
+} from '../src/lib/display/youtube'
 
 test('YouTube URL shapes all resolve to one embed', () => {
   for (const url of [
@@ -37,6 +42,31 @@ test('non-YouTube and garbage URLs are refused', () => {
   expect(parseYouTubeUrl('not a url')).toBeNull()
   expect(parseYouTubeUrl('https://www.youtube.com/watch?v=')).toBeNull()
   expect(parseYouTubeUrl('https://www.youtube.com/watch?v=has spaces')).toBeNull()
+})
+
+test('video lengths format the way BazQux wrote them', () => {
+  expect(formatVideoDuration(35)).toBe('0:35')
+  expect(formatVideoDuration(942)).toBe('15:42')
+  expect(formatVideoDuration(4308)).toBe('1:11:48')
+  expect(formatVideoDuration(0)).toBe('0:00')
+})
+
+test('a Time caption parses back to seconds, and prose does not', () => {
+  expect(parseVideoTimeLabel('Time: 0:35')).toBe(35)
+  expect(parseVideoTimeLabel('Time: 15:42')).toBe(942)
+  expect(parseVideoTimeLabel('Time: 1:11:48')).toBe(4308)
+  expect(parseVideoTimeLabel('1:11:48')).toBe(4308)
+  expect(parseVideoTimeLabel('Time: 1:60')).toBeNull()
+  expect(parseVideoTimeLabel('Time: well spent')).toBeNull()
+})
+
+test('the BazQux caption is read out of an imported body', () => {
+  expect(
+    youTubeTimeFromContent(
+      '<iframe src="https://www.youtube.com/embed/x"></iframe><figcaption>Time: 1:11:48</figcaption><p>body</p>',
+    ),
+  ).toBe(4308)
+  expect(youTubeTimeFromContent('<p>no caption here</p>')).toBeNull()
 })
 
 test('the policy table feeds both engines consistently', () => {

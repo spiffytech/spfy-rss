@@ -569,6 +569,40 @@ describe('parse: remaining fallback chains', () => {
     expect(feed.items[0]!.content).toBe('plain text')
   })
 
+  test('Atom: YouTube media:description is the body when there is no atom content', () => {
+    const feed = parseFeedBody(
+      `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+        <title>T</title>
+        <entry><title>Video</title><id>yt:video:abc</id>
+          <link href="https://www.youtube.com/watch?v=abc"/>
+          <media:group><media:description>First line
+
+Second &amp; more</media:description></media:group>
+        </entry>
+      </feed>`,
+      'https://www.youtube.com/feeds/videos.xml?channel_id=x',
+      opts,
+    )
+    expect(feed.items[0]!.content).toBe('<p>First line</p><p>Second &amp; more</p>')
+    expect(feed.items[0]!.contentFromMedia).toBe(true)
+  })
+
+  test('Atom: a real body wins over media:description', () => {
+    const feed = parseFeedBody(
+      `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+        <title>T</title>
+        <entry><title>Video</title><id>1</id>
+          <content type="html">&lt;p&gt;real body&lt;/p&gt;</content>
+          <media:group><media:description>media fallback</media:description></media:group>
+        </entry>
+      </feed>`,
+      'https://a.example/feed',
+      opts,
+    )
+    expect(feed.items[0]!.content).toBe('<p>real body</p>')
+    expect(feed.items[0]!.contentFromMedia).toBe(false)
+  })
+
   test('RDF: content comes from content:encoded, then the description', () => {
     const parse = (body: string) =>
       parseFeedBody(

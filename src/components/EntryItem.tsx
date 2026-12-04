@@ -6,6 +6,7 @@ import { timeAgo } from '../shared/util'
 import { trackCard } from '../lib/observers'
 import { safeUrlProtocol } from '../lib/display/policy'
 import { sinkEntryContent, transformEntryContent } from '../lib/display/render'
+import { formatVideoDuration } from '../lib/display/youtube'
 import { useReader } from '../lib/reader-context'
 
 /**
@@ -34,6 +35,11 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
    * is script that runs in this origin when the reader clicks it.
    */
   const link = () => (props.entry.url && safeUrlProtocol(props.entry.url) ? props.entry.url : null)
+  /** YouTube length; null/–1 means there is nothing to show. */
+  const duration = () => {
+    const seconds = props.entry.durationSeconds
+    return seconds != null && seconds > 0 ? formatVideoDuration(seconds) : null
+  }
 
   const [mounted, setMounted] = createSignal(false)
   let contentEl: HTMLDivElement | undefined
@@ -85,6 +91,7 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
         entry.content,
         entry.feedBaseUrl ?? entry.url ?? 'https://invalid.invalid/',
         entry.url,
+        entry.durationSeconds,
       ),
     )
     // List-view expansion animates as the body appears.
@@ -218,6 +225,9 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
           <Show when={props.entry.author && props.entry.author !== props.entry.feedTitle}>
             {' · '}
             {props.entry.author}
+          </Show>
+          <Show when={duration()}>
+            {' · '}Time: {duration()}
           </Show>
           <Show when={props.entry.readingTime > READING_TIME_DISPLAY_MIN}>
             {' · '}

@@ -25,6 +25,12 @@ export type EntrySummary = {
   content: string
   /** Estimated minutes; render only above the display threshold. */
   readingTime: number
+  /**
+   * YouTube video length in seconds; null until checked, -1 when the video has
+   * no usable length. Rendered in the collapsed row and at the head of the
+   * description.
+   */
+  durationSeconds: number | null
   /** Feed base URL for resolving relative links inside the body. */
   feedBaseUrl: string | null
 }

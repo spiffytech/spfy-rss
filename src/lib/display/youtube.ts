@@ -9,6 +9,54 @@ export type YouTubeEmbed = {
   params: string
 }
 
+/** Is this a YouTube feed URL (the only feeds whose entries get a duration)? */
+export function isYouTubeFeedUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '')
+    return host === 'youtube.com' || host.endsWith('.youtube.com')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `M:SS`, or `H:MM:SS` past an hour — the shape BazQux wrote into its
+ * `<figcaption>Time: …</figcaption>` and the shape the reader shows.
+ */
+export function formatVideoDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds))
+  const hours = Math.floor(s / 3600)
+  const minutes = Math.floor((s % 3600) / 60)
+  const seconds = s % 60
+  const ss = String(seconds).padStart(2, '0')
+  if (hours > 0) return `${hours}:${String(minutes).padStart(2, '0')}:${ss}`
+  return `${minutes}:${ss}`
+}
+
+/**
+ * Parse a `Time: M:SS` / `Time: H:MM:SS` caption back to seconds. Returns null
+ * for anything else, so a prose "Time: well spent" is not a duration.
+ */
+export function parseVideoTimeLabel(text: string): number | null {
+  const match = /^(?:Time:\s*)?(?:(\d+):)?(\d{1,2}):(\d{2})$/i.exec(text.trim())
+  if (!match) return null
+  const hours = match[1] === undefined ? 0 : Number(match[1])
+  const minutes = Number(match[2])
+  const seconds = Number(match[3])
+  if (minutes > 59 || seconds > 59) return null
+  return hours * 3600 + minutes * 60 + seconds
+}
+
+/**
+ * The duration BazQux embedded at the head of a YouTube entry's body:
+ * `<iframe …></iframe><figcaption>Time: 1:11:48</figcaption>`. Returns null
+ * when the body carries no such caption.
+ */
+export function youTubeTimeFromContent(html: string): number | null {
+  const caption = /<figcaption[^>]*>\s*(Time:\s*\d+:\d{2}(?::\d{2})?)\s*<\/figcaption>/i.exec(html)
+  return caption ? parseVideoTimeLabel(caption[1]!) : null
+}
+
 const VIDEO_ID = /^[A-Za-z0-9_-]{6,15}$/
 
 export function parseYouTubeUrl(rawUrl: string): YouTubeEmbed | null {

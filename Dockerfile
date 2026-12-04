@@ -26,6 +26,8 @@ COPY src ./src
 COPY --from=builder /app/dist ./dist
 # drizzle migrations (MIGRATIONS_DIR defaults beside server.ts)
 COPY drizzle ./drizzle
+# Operational scripts (run in the container, e.g. the YouTube duration backfill)
+COPY scripts ./scripts
 RUN mkdir -p /data && chown bun:bun /data
 USER bun
 CMD ["bun", "server.ts"]

@@ -131,6 +131,64 @@ test('content changes update in place (changed_at moves, no duplicate)', () => {
   expect(hits).toHaveLength(1)
 })
 
+const atomBody = (description: string) => `<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+  <title>YouTube</title>
+  <entry><title>Video</title><id>yt:video:abc</id>
+    <link href="https://www.youtube.com/watch?v=abc"/>
+    <media:group><media:description>${description}</media:description></media:group>
+  </entry>
+</feed>`
+
+test('a media:description body fills an empty entry and refreshes on the next fetch', () => {
+  const { handle, feedId } = setup()
+  ingestFeedOutcome({
+    handle,
+    feedId,
+    outcome: ok(atomBody('First description')),
+    now: NOW,
+  })
+  let row = handle.db.select().from(entries).all()[0]!
+  expect(row.content).toBe('<p>First description</p>')
+  expect(row.contentFromMedia).toBe(true)
+
+  const second = ingestFeedOutcome({
+    handle,
+    feedId,
+    outcome: ok(atomBody('Rewritten description')),
+    now: NOW + 5_000,
+  })
+  expect(second).toMatchObject({ kind: 'ok', inserted: 0, updated: 1 })
+  row = handle.db.select().from(entries).all()[0]!
+  expect(row.content).toBe('<p>Rewritten description</p>')
+  expect(row.contentFromMedia).toBe(true)
+})
+
+test('a media fallback never replaces a richer stored body', () => {
+  const { handle, feedId } = setup()
+  ingestFeedOutcome({
+    handle,
+    feedId,
+    outcome: ok(atomBody('Feed description')),
+    now: NOW,
+  })
+  const rich =
+    '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>' +
+    '<figcaption>Time: 1:02</figcaption><p>BazQux body</p>'
+  handle.sqlite.run('UPDATE entries SET content = ?, content_from_media = 0', [rich])
+
+  const second = ingestFeedOutcome({
+    handle,
+    feedId,
+    outcome: ok(atomBody('A different feed description')),
+    now: NOW + 5_000,
+  })
+  expect(second).toMatchObject({ kind: 'ok', inserted: 0, updated: 0 })
+  const row = handle.db.select().from(entries).all()[0]!
+  expect(row.content).toBe(rich)
+  expect(row.contentFromMedia).toBe(false)
+})
+
 test('removed entries never resurrect', () => {
   const { handle, feedId } = setup()
   const body = rssBody(item('g1', 'One', '<p>alpha</p>'))

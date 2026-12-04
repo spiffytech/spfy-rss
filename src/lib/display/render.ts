@@ -21,7 +21,7 @@ import {
   toSanitizerConfig,
 } from './policy'
 import { usesAddImageTitle } from './rewrites'
-import { parseYouTubeUrl } from './youtube'
+import { formatVideoDuration, parseVideoTimeLabel, parseYouTubeUrl } from './youtube'
 
 /**
  * Every URL-bearing attribute the policy allows: resolved against the feed base
@@ -145,17 +145,43 @@ function walk(node: Element, feedBaseUrl: string, addImageTitle: boolean): Eleme
   return node
 }
 
+/** Does the body already carry BazQux's `Time:` caption? The prefix is
+ *  required: a chapter caption that is only "1:23" is not the length. */
+function hasVideoTime(root: Element): boolean {
+  return [...root.querySelectorAll('figcaption')].some((caption) => {
+    const text = caption.textContent ?? ''
+    return /^\s*Time:/i.test(text) && parseVideoTimeLabel(text) !== null
+  })
+}
+
+/**
+ * Put the video length at the head of a YouTube entry's description, where
+ * BazQux put it: after the embed when there is one, otherwise first. Existing
+ * captions are left alone (the imported corpus already has them).
+ */
+function insertVideoTime(body: Element, durationSeconds: number): void {
+  if (durationSeconds <= 0 || hasVideoTime(body)) return
+  const caption = body.ownerDocument.createElement('figcaption')
+  caption.textContent = `Time: ${formatVideoDuration(durationSeconds)}`
+  const embed = body.querySelector('lite-youtube')
+  if (embed) embed.after(caption)
+  else body.prepend(caption)
+}
+
 /** Raw stored HTML → transformed display HTML (still untrusted until sunk).
  *  `entryUrl` (the entry's own URL, not the feed's) selects Miniflux's
- *  per-domain rewrite rules. */
+ *  per-domain rewrite rules. `durationSeconds` is the YouTube length, injected
+ *  at the head of the description (collapsed rows render it separately). */
 export function transformEntryContent(
   rawHtml: string,
   feedBaseUrl: string,
   entryUrl?: string | null,
+  durationSeconds?: number | null,
 ): string {
   const doc = Document.parseHTMLUnsafe(rawHtml)
   const body = doc.body
   walk(body, feedBaseUrl, usesAddImageTitle(entryUrl))
+  if (durationSeconds != null) insertVideoTime(body, durationSeconds)
   return body.innerHTML
 }
 

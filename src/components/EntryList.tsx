@@ -2,6 +2,8 @@ import { For, Show, createEffect, createSignal, onSettled } from 'solid-js'
 import { useSearchParams } from '@solidjs/router'
 
 import { EntryItem } from './EntryItem'
+import { EntryMenu } from './EntryMenu'
+import type { EntryId } from '../shared/ids'
 import { observeSentinel } from '../lib/observers'
 import { useReader } from '../lib/reader-context'
 
@@ -18,6 +20,11 @@ export const EntryList = () => {
   onSettled(() => {
     setMounted(true)
   })
+  /**
+   * The card whose actions menu is open. One at a time, and it owns the anchor
+   * element so the menu can place itself beside the button that opened it.
+   */
+  const [actions, setActions] = createSignal<{ id: EntryId; element: HTMLElement } | null>(null)
   const pageHasMore = () => r.page.nextCursor !== null
   const [, setSearchParams] = useSearchParams()
   /** A search with no matches inside a feed/folder/section. */
@@ -68,7 +75,11 @@ export const EntryList = () => {
           </Show>
         </div>
       </Show>
-      <For each={r.entries()}>{(entry) => <EntryItem entry={entry} />}</For>
+      <For each={r.entries()}>
+        {(entry) => (
+          <EntryItem entry={entry} onActions={(element) => setActions({ id: entry.id, element })} />
+        )}
+      </For>
       <div
         id="entry-sentinel"
         class="h-1 w-full"
@@ -108,6 +119,9 @@ export const EntryList = () => {
         >
           Recently read
         </button>
+      </Show>
+      <Show when={actions()}>
+        {(menu) => <EntryMenu anchor={menu()} onClose={() => setActions(null)} />}
       </Show>
     </div>
   )

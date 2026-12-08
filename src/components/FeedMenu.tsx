@@ -161,6 +161,13 @@ export const FeedMenu = () => {
     closePanel()
   }
 
+  /** Same honesty rule as the toolbar's: the label carries the kept count. */
+  const markLabel = (): string => {
+    const kept = r.keptUnreadCount()
+    if (kept === 0) return 'Mark all read'
+    return `Mark ${r.markableIds().length} read · keep ${kept}`
+  }
+
   const onViewMode = () =>
     runAndClose(() => setViewMode(effectiveViewMode() === 'expanded' ? 'list' : 'expanded'))
   const onSort = () => runAndClose(() => setSort(r.sortOrder() === 'newest' ? 'oldest' : 'newest'))
@@ -296,10 +303,11 @@ export const FeedMenu = () => {
             <button
               type="button"
               class="w-full min-h-12 flex items-center justify-center gap-x-2 rounded-lg bg-accent text-white font-semibold cursor-pointer hover:brightness-95 active:brightness-90 disabled:opacity-60"
+              data-testid="feed-menu-mark-all"
               onClick={onMarkAllRead}
             >
               <span aria-hidden="true">&#10003;</span>
-              <span>Mark all read</span>
+              <span>{markLabel()}</span>
             </button>
           </div>
 

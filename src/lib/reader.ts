@@ -90,8 +90,6 @@ export type ReaderSession = {
    * moment left the list at its first page until the reader scrolled.
    */
   nextPageWanted: boolean
-  /** Rows you explicitly un-read this session: the scroll pass must not re-read them. */
-  keepUnreadIds: EntryId[]
   expandedIds: EntryId[]
   viewModeOverride: 'expanded' | 'list' | null
   renameId: string | null
@@ -179,7 +177,6 @@ export const createReader = (filter: () => EntriesFilter) => {
     mode: initialMode,
     userHasScrolled: false,
     nextPageWanted: false,
-    keepUnreadIds: [],
     expandedIds: [],
     viewModeOverride: null,
     serverReadStatus: {},
@@ -192,6 +189,34 @@ export const createReader = (filter: () => EntriesFilter) => {
     wanted: PAGE_SIZE,
     listGen: 0,
   })
+
+  /**
+   * Rows the reader explicitly un-read this session: the scroll pass and `j`
+   * must not re-read them until the view is opened again.
+   *
+   * A plain Set, not `session` state, because the guard is read imperatively
+   * from keyboard and scroll handlers. Solid 2 queues store writes, so a `j`
+   * pressed right after `toggleRead` saw the old, empty list and marked the row
+   * read again — the regression this replaces.
+   */
+  const keepUnreadIds = new Set<EntryId>()
+
+  /**
+   * A reactive mirror of `keepUnreadIds`, for rendering only.
+   *
+   * The guard above has to stay a plain Set (see its note). But the kept marker
+   * on a card must paint the moment the set changes, and a Set is invisible to
+   * Solid. A counter is the smallest bridge: `isKept` subscribes to it, and
+   * every mutation bumps it.
+   */
+  const [keepTick, setKeepTick] = createSignal(0)
+  const noteKeepChange = (): void => {
+    setKeepTick((tick) => tick + 1)
+  }
+  const isKept = (entryId: EntryId): boolean => {
+    keepTick()
+    return keepUnreadIds.has(entryId)
+  }
 
   const currentFeedId = (): FeedId | null => (filter().feedId as FeedId | undefined) ?? null
 
@@ -658,11 +683,11 @@ export const createReader = (filter: () => EntriesFilter) => {
     const entry = entries().find((candidate) => candidate.id === entryId)
     if (!entry) return
     const next = entry.status === 'read' ? 'unread' : 'read'
-    setSession((draft) => {
-      if (next === 'unread' && !draft.keepUnreadIds.includes(entryId))
-        draft.keepUnreadIds.push(entryId)
-      if (next === 'read') draft.keepUnreadIds = draft.keepUnreadIds.filter((id) => id !== entryId)
-    })
+    // Synchronous on purpose: a `j` pressed right after this must already see
+    // the guard. A store write would still be queued (see `keepUnreadIds`).
+    if (next === 'unread') keepUnreadIds.add(entryId)
+    else keepUnreadIds.delete(entryId)
+    noteKeepChange()
     if (next === 'read') markRead([entryId])
     else markUnread([entryId])
   }
@@ -687,7 +712,7 @@ export const createReader = (filter: () => EntriesFilter) => {
       viewMode: session.viewModeOverride ?? feedPrefs?.viewMode ?? DEFAULT_VIEW_MODE,
       userHasScrolled: viaScroll ? session.userHasScrolled : true,
       disabledAutoReadFeeds: (panel.userPrefs.disabledAutoReadFeeds ?? []) as FeedId[],
-      keepUnreadIds: session.keepUnreadIds,
+      keepUnreadIds: [...keepUnreadIds],
       feedId: entry.feedId,
       entryId,
       status: 'unread',
@@ -774,11 +799,46 @@ export const createReader = (filter: () => EntriesFilter) => {
     if (canAutoRead(nextId)) markRead([nextId])
   }
 
-  const markDisplayed = (): void => {
-    const unread = entries()
-      .filter((entry) => entry.status !== 'read')
+  /**
+   * Rows a "mark read" would actually change: unread, present in the window,
+   * and not kept by hand.
+   *
+   * The kept exclusion is the whole point of the guard: a row you un-read on
+   * purpose is a keep, and a bulk mark that swept it would silently undo a
+   * deliberate act. Every bulk path goes through here so none of them can
+   * disagree about that.
+   */
+  const markableIds = (): EntryId[] =>
+    entries()
+      .filter((entry) => entry.status !== 'read' && !isKept(entry.id))
       .map((entry) => entry.id)
-    markRead(unread)
+
+  /** How many unread rows this view is holding back. Reads `keepTick`, so a
+   *  toggle repaints the label. */
+  const keptUnreadCount = (): number =>
+    entries().filter((entry) => entry.status !== 'read' && isKept(entry.id)).length
+
+  const markDisplayed = (): void => {
+    markRead(markableIds())
+  }
+
+  /**
+   * Ids a range mark would change, strictly above or strictly below `entryId`.
+   *
+   * The card is the boundary and stays untouched: "above" is what you have
+   * already passed, "below" is what you are leaving. Both ends exclude it, so
+   * the card whose menu you opened can never be swallowed by its own command.
+   */
+  const rangeIds = (entryId: EntryId, direction: 'above' | 'below'): EntryId[] => {
+    const list = entries()
+    const at = list.findIndex((entry) => entry.id === entryId)
+    if (at < 0) return []
+    const range = direction === 'above' ? list.slice(0, at) : list.slice(at + 1)
+    return range.filter((entry) => entry.status !== 'read' && !isKept(entry.id)).map((e) => e.id)
+  }
+
+  const markRange = (entryId: EntryId, direction: 'above' | 'below'): void => {
+    markRead(rangeIds(entryId, direction))
   }
 
   const toggleStar = (entryId: EntryId): void => {
@@ -907,12 +967,14 @@ export const createReader = (filter: () => EntriesFilter) => {
     // The reader owns this page, and this page is gone. An error banner about a
     // write in the previous view is not news on a new one.
     setWriteError(null)
+    // Synchronous, like the guard it clears: the next `j` must not inherit it.
+    keepUnreadIds.clear()
+    noteKeepChange()
     setSession((draft) => {
       draft.mode = mode
       draft.userHasScrolled = false
       // Write only what changes: a fresh `[]` invalidates the list's derive,
       // which then reads a window for a view the reader has not opened.
-      if (draft.keepUnreadIds.length > 0) draft.keepUnreadIds = []
       if (draft.expandedIds.length > 0) draft.expandedIds = []
       draft.viewModeOverride = null
       draft.wanted = PAGE_SIZE
@@ -1289,6 +1351,11 @@ export const createReader = (filter: () => EntriesFilter) => {
     moveAndRead,
     currentEntryId,
     markDisplayed,
+    markableIds,
+    keptUnreadCount,
+    rangeIds,
+    markRange,
+    isKept,
     markRead,
     markUnread,
     toggleStar,

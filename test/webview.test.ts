@@ -1395,7 +1395,7 @@ it('mark all read marks exactly the displayed window', async () => {
       until(`return document.querySelectorAll('[data-entry-id]').length >= 100 ? 'ready' : ''`),
     )
     await view.evaluate(
-      `(() => { document.querySelector('button[aria-label="Mark all read"]').click(); return true })()`,
+      `(() => { document.querySelector('[data-testid="mark-all-read"]').click(); return true })()`,
     )
     let seen: Record<string, number> = {}
     for (let i = 0; i < 50; i++) {
@@ -1410,6 +1410,115 @@ it('mark all read marks exactly the displayed window', async () => {
     await view.close()
   }
 }, 45_000)
+
+// A row you un-read on purpose is a keep, and a bulk mark must not sweep it.
+// This pins both halves: the kept row survives, and the label admits it first.
+it('mark all read leaves rows you un-read by hand alone', async () => {
+  restoreUnread()
+  const view = new Bun.WebView({ width: 1100, height: 900 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await openFeedView(view)
+    await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 5'))
+
+    // Read the first card, then un-read it: the second press is the keep.
+    await view.press('j')
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    await view.press('m')
+    await new Promise((resolve) => setTimeout(resolve, 400))
+
+    const label = (await view.evaluate(
+      `(() => document.querySelector('[data-testid="mark-all-read"]')?.getAttribute('aria-label') ?? '')()`,
+    )) as string
+    expect(label).toContain('keep 1')
+
+    const windowIds = (await view.evaluate(
+      `[...document.querySelectorAll('[data-entry-id]')].map((card) => card.dataset.entryId)`,
+    )) as string[]
+    const keptId = windowIds[0]!
+
+    await view.evaluate(
+      `(() => { document.querySelector('[data-testid="mark-all-read"]').click(); return true })()`,
+    )
+
+    const unreadInWindow = () => {
+      const db = openDatabase(fixtureDbPath)
+      const rows = db.sqlite.query('SELECT id FROM entries WHERE read_at IS NULL').all() as Array<{
+        id: string
+      }>
+      db.sqlite.close()
+      const unread = new Set(rows.map((row) => row.id))
+      return windowIds.filter((id) => unread.has(id))
+    }
+    let still: string[] = []
+    for (let i = 0; i < 50; i++) {
+      still = unreadInWindow()
+      if (still.length <= 1) break
+      await Bun.sleep(100)
+    }
+    expect(still).toEqual([keptId])
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
+// The range commands anchor on the card whose menu was opened, and both ends
+// exclude it: the card is the boundary you keep, not another row to clear.
+it('the card menu marks only what is strictly above or below that card', async () => {
+  restoreUnread()
+  const view = new Bun.WebView({ width: 1100, height: 900 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await openFeedView(view)
+    await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 6'))
+
+    const ids = (await view.evaluate(
+      `[...document.querySelectorAll('[data-entry-id]')].map((card) => card.dataset.entryId)`,
+    )) as string[]
+    const anchorId = ids[3]!
+
+    await view.evaluate(`(() => {
+      document.querySelectorAll('[data-entry-id]')[3]
+        .querySelector('[data-testid="entry-actions"]').click()
+      return true
+    })()`)
+    await view.evaluate(
+      until(`return document.querySelector('[data-testid="entry-mark-above"]') ? 1 : 0`),
+    )
+
+    const count = (await view.evaluate(
+      `document.querySelector('[data-testid="entry-mark-above"] span:last-child').textContent.trim()`,
+    )) as string
+    expect(count).toBe('3')
+
+    await view.evaluate(
+      `(() => { document.querySelector('[data-testid="entry-mark-above"]').click(); return true })()`,
+    )
+
+    const read = (id: string): boolean => {
+      const db = openDatabase(fixtureDbPath)
+      const row = db.sqlite.query('SELECT read_at FROM entries WHERE id = ?').get(id) as {
+        read_at: number | null
+      }
+      db.sqlite.close()
+      return row.read_at != null
+    }
+    let aboveRead = false
+    for (let i = 0; i < 50; i++) {
+      aboveRead = ids.slice(0, 3).every(read)
+      if (aboveRead) break
+      await Bun.sleep(100)
+    }
+    expect(aboveRead).toBe(true)
+    expect(read(anchorId)).toBe(false)
+    expect(read(ids[4]!)).toBe(false)
+    expect(read(ids[5]!)).toBe(false)
+  } finally {
+    await view.close()
+  }
+}, 60_000)
 
 // The View row used to derive the next mode from the raw override, which is null
 // until a pref is saved: the first click set 'expanded' when 'expanded' was
@@ -1670,7 +1779,7 @@ it('back opens the recently-read mode; an ordinary open does not', async () => {
   try {
     await signIn(view)
     await openFeedView(view)
-    await view.click('button[aria-label="Mark all read"]')
+    await view.click('[data-testid="mark-all-read"]')
     await waitForReadRows()
 
     await view.click('[data-testid="home-link"]')
@@ -1898,6 +2007,47 @@ it('list view: j and k step one row, even when rows are shorter than the read li
     const cleanup = openDatabase(fixtureDbPath)
     cleanup.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', [`feed:${feed.id}`])
     cleanup.sqlite.close()
+  }
+}, 60_000)
+
+it('a manual un-read survives an immediate j', async () => {
+  // The keep-unread guard must be in force the instant the toggle happens.
+  // Solid queues store writes, so a guard kept in `session` was still empty
+  // when the next keypress read it — and `j` marked the row read again.
+  restoreUnread()
+  const view = new Bun.WebView({ width: 1100, height: 900 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await openFeedView(view)
+    await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 5'))
+    const firstIsUnread = () =>
+      view.evaluate(`(() => {
+        const card = document.querySelector('[data-entry-id]')
+        return card ? !card.className.includes('bg-gray-100') : null
+      })()`)
+
+    // Take the first entry with j, so it is read.
+    await view.press('j')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(await firstIsUnread()).toBe(false)
+
+    // Un-read it, then move on immediately: no wait for the write to settle.
+    await view.press('m')
+    await view.press('j')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(await firstIsUnread()).toBe(true)
+
+    const db = openDatabase(fixtureDbPath)
+    const row = db.sqlite
+      .query('SELECT read_at FROM entries ORDER BY published_at LIMIT 1')
+      .get() as {
+      read_at: number | null
+    }
+    db.sqlite.close()
+    expect(row.read_at).toBeNull()
+  } finally {
+    await view.close()
   }
 }, 60_000)
 

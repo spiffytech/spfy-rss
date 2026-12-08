@@ -19,12 +19,27 @@ import { useReader } from '../lib/reader-context'
  * did: bodies load lazily, so the animation runs when the body arrives, not when
  * the row expands.
  */
-export const EntryItem = (props: { entry: EntrySummary }) => {
+export const EntryItem = (props: {
+  entry: EntrySummary
+  onActions: (element: HTMLElement) => void
+}) => {
   const r = useReader()
-  const { canAutoRead, markRead, effectiveViewMode, toggleExpanded, toggleRead, toggleStar } = r
+  const {
+    canAutoRead,
+    isKept,
+    markRead,
+    effectiveViewMode,
+    toggleExpanded,
+    toggleRead,
+    toggleStar,
+  } = r
   // The row is the display source: a mark action writes it as an optimistic
   // guess, and the server's answer re-produces the same value at the settle.
   const unread = () => props.entry.status === 'unread'
+  /** Un-read by hand: the row is protected from bulk marks until released. A
+   *  row the server later reports read is no longer a keep, so the accent can't
+   *  outlive the unread state it marks. */
+  const kept = () => unread() && isKept(props.entry.id)
   const starred = () => props.entry.starred
   const isExpandedView = () => effectiveViewMode() === 'expanded'
   const showContent = () => isExpandedView() || r.session.expandedIds.includes(props.entry.id)
@@ -199,12 +214,31 @@ export const EntryItem = (props: { entry: EntrySummary }) => {
         </button>
         <button
           type="button"
-          class={['entry-btn', unread() ? 'text-gray-700' : 'text-gray-500']}
-          title={unread() ? 'Mark read (m)' : 'Mark unread (m)'}
-          aria-label={unread() ? 'Mark read' : 'Mark unread'}
+          class={[
+            'entry-btn',
+            kept() ? 'text-accent' : unread() ? 'text-gray-700' : 'text-gray-500',
+          ]}
+          title={
+            unread() ? (kept() ? 'Kept unread (m to release)' : 'Mark read (m)') : 'Mark unread (m)'
+          }
+          aria-label={unread() ? (kept() ? 'Kept unread' : 'Mark read') : 'Mark unread'}
           onClick={() => toggleRead(props.entry.id)}
         >
           <span aria-hidden="true">{unread() ? '●' : '○'}</span>
+        </button>
+        {/* The only per-row control beyond star/read. It opens a menu anchored to
+            this card, so "above" and "below" always mean this card's position —
+            no cursor to infer, no hover, no gesture. */}
+        <button
+          type="button"
+          class="entry-btn ml-auto"
+          data-testid="entry-actions"
+          title="More actions"
+          aria-label="More actions"
+          aria-haspopup="dialog"
+          onClick={(event) => props.onActions(event.currentTarget)}
+        >
+          <span aria-hidden="true">&#8943;</span>
         </button>
       </div>
 

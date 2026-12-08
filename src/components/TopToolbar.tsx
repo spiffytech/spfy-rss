@@ -30,6 +30,19 @@ export const TopToolbar = (props: { onToggleSidebar: () => void; reading: boolea
     markDisplayed()
   }
 
+  /**
+   * What the button will actually do.
+   *
+   * Kept rows are excluded from a bulk mark, so the label has to admit it:
+   * "all" over a row you un-read on purpose is the lie that made the button
+   * feel unsafe. With nothing kept it stays the plain label.
+   */
+  const markLabel = (): string => {
+    const kept = r.keptUnreadCount()
+    if (kept === 0) return 'Mark all read (Shift+A)'
+    return `Mark ${r.markableIds().length} read, keep ${kept} unread (Shift+A)`
+  }
+
   return (
     <header class="flex flex-nowrap items-center gap-x-2 min-w-0 px-2 py-2 border-b-2 border-line mb-2">
       {/* Mobile hamburger: toggles the sidebar drawer */}
@@ -77,8 +90,9 @@ export const TopToolbar = (props: { onToggleSidebar: () => void; reading: boolea
         <button
           type="button"
           class="toolbar-btn hidden md:inline-flex"
-          title="Mark all read (Shift+A)"
-          aria-label="Mark all read"
+          data-testid="mark-all-read"
+          title={markLabel()}
+          aria-label={markLabel()}
           onClick={onMarkAllRead}
         >
           ✓

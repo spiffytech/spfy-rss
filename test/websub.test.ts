@@ -92,6 +92,20 @@ describe('discoverHub', () => {
     })
   })
 
+  test('reads the prefixed <atom:link> that RSS 2.0 publishers emit', () => {
+    const body = `<?xml version="1.0"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel>
+  <title>Blog</title>
+  <atom:link href="https://a.example/feed" rel="self" type="application/rss+xml"/>
+  <atom:link href="https://hub.example/" rel="hub"/>
+  <item><title>post</title></item>
+</channel></rss>`
+    expect(discoverHub(null, body, 'https://a.example/feed')).toEqual({
+      hub: 'https://hub.example/',
+      self: 'https://a.example/feed',
+    })
+  })
+
   test('the head counts and an item body does not', () => {
     const body = `<feed><title>t</title><entry><title>post</title>
       <link rel="hub" href="https://evil.example/"/></entry></feed>`

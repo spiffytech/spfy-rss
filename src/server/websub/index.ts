@@ -90,7 +90,7 @@ function fromDocument(xml: string): { hubs: string[]; self: string | null } {
   const head = (itemAt < 0 ? xml : xml.slice(0, itemAt)).slice(0, 20_000)
   const hubs: string[] = []
   let self: string | null = null
-  for (const match of head.matchAll(/<link\b[^>]*>/gi)) {
+  for (const match of head.matchAll(/<(?:atom:)?link\b[^>]*>/gi)) {
     const tag = match[0]
     const rel = /\brel\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]?.toLowerCase() ?? ''
     const href = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ?? ''

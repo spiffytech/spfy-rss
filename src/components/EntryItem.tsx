@@ -56,49 +56,71 @@ export const EntryItem = (props: {
     return seconds != null && seconds > 0 ? formatVideoDuration(seconds) : null
   }
 
-  const [mounted, setMounted] = createSignal(false)
-  let contentEl: HTMLDivElement | undefined
-  let loaded = false
-  let collapsing = false
+  const [rendered, setRendered] = createSignal(false)
+  const [open, setOpen] = createSignal(false)
+  const [animateFold, setAnimateFold] = createSignal(false)
+  let wasExpandedView: boolean | undefined
+  let isOpen = false
+  let openRaf: number | null = null
 
   createEffect(
-    () => showContent(),
-    (show) => {
+    () => [showContent(), isExpandedView()] as const,
+    ([show, expandedView]) => {
+      const initial = wasExpandedView === undefined
+      const viewSwitched = !initial && wasExpandedView !== expandedView
+      wasExpandedView = expandedView
+
+      if (openRaf != null) {
+        cancelAnimationFrame(openRaf)
+        openRaf = null
+      }
+
+      const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
+      const animate = !initial && !viewSwitched && !expandedView && !reduceMotion
+      setAnimateFold(animate)
+
       if (show) {
-        setMounted(true)
-        return
+        setRendered(true)
+        if (animate) {
+          openRaf = requestAnimationFrame(() => {
+            openRaf = null
+            isOpen = true
+            setOpen(true)
+          })
+        } else {
+          isOpen = true
+          setOpen(true)
+        }
+      } else {
+        const wasOpen = isOpen
+        isOpen = false
+        setOpen(false)
+        if (!animate || !wasOpen) setRendered(false)
       }
-      // Collapse animates out, then unmounts (collapsed cards never keep bodies).
-      if (!mounted() || collapsing) return
-      if (isExpandedView() || !contentEl) {
-        setMounted(false)
-        return
+
+      return () => {
+        if (openRaf != null) {
+          cancelAnimationFrame(openRaf)
+          openRaf = null
+        }
       }
-      collapsing = true
-      animateHeight(contentEl, 'auto', 0, () => {
-        collapsing = false
-        setMounted(false)
-      })
     },
   )
 
   /**
-   * Sink the body, once.
+   * Sink the body whenever its container mounts.
    *
    * The body arrived with the row, so there is nothing to wait for: the element
    * appears with its text already in it. (It is still untrusted feed HTML, so it
    * goes through the display pipeline rather than being rendered as markup.)
    *
-   * Called from the container's ref rather than an effect on `mounted()`: the
+   * Called from the container's ref rather than an effect on `rendered()`: the
    * ref is the only moment the element is known to exist, and an effect keyed on
    * the signal can run before the <Show> that creates it has rendered. A ref's
    * reads are imperative (Solid 2.0.4): reading the row while its list's derive
    * is re-asked serves the committed value instead of throwing NotReadyError.
    */
   const sinkBody = (element: HTMLDivElement): void => {
-    contentEl = element
-    if (loaded) return
-    loaded = true
     const entry = props.entry
     sinkEntryContent(
       element,
@@ -109,48 +131,6 @@ export const EntryItem = (props: {
         entry.durationSeconds,
       ),
     )
-    // List-view expansion animates as the body appears.
-    if (!isExpandedView()) animateHeight(element, 0, 'auto', () => {})
-  }
-
-  const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
-  const DURATION = 150
-
-  const animateHeight = (
-    element: HTMLElement,
-    from: number | 'auto',
-    to: number | 'auto',
-    done: () => void,
-  ): void => {
-    const settle = () => {
-      element.style.transition = ''
-      element.style.overflow = ''
-      element.style.height = to === 'auto' ? '' : `${to}px`
-    }
-    if (reduceMotion()) {
-      settle()
-      done()
-      return
-    }
-    let finished = false
-    const onEnd = (event: TransitionEvent) => {
-      if (event.target === element && event.propertyName === 'height') finish()
-    }
-    const finish = () => {
-      if (finished) return
-      finished = true
-      element.removeEventListener('transitionend', onEnd)
-      settle()
-      done()
-    }
-    const start = from === 'auto' ? element.scrollHeight : from
-    element.style.overflow = 'hidden'
-    element.style.height = `${start}px`
-    void element.offsetHeight
-    element.style.transition = `height ${DURATION}ms ease`
-    element.style.height = to === 'auto' ? `${element.scrollHeight}px` : `${to}px`
-    element.addEventListener('transitionend', onEnd)
-    window.setTimeout(finish, DURATION + 50)
   }
 
   const onCardClick = (event: MouseEvent) => {
@@ -269,15 +249,31 @@ export const EntryItem = (props: {
           </Show>
         </div>
 
-        <Show when={mounted()}>
-          <div
-            ref={sinkBody}
-            class={[
-              'reading text-base mt-4 [&_blockquote]:my-4 [&_blockquote]:border-l-4 [&_blockquote]:border-gray-200 [&_blockquote]:pl-4 [&_blockquote]:text-gray-500 [&_blockquote]:italic [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-4 [&_ul]:space-y-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-4 [&_ol]:space-y-1 [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_h4]:text-base [&_h5]:text-sm [&_h6]:text-xs [&_h1]:font-bold [&_h2]:font-bold [&_h3]:font-semibold [&_h4]:font-semibold [&_h5]:font-semibold [&_h6]:font-semibold [&_h1]:mt-6 [&_h1]:mb-3 [&_h2]:mt-5 [&_h2]:mb-2 [&_h3]:mt-4 [&_h3]:mb-1 [&_h4]:mt-3 [&_h4]:mb-1 [&_h5]:mt-3 [&_h5]:mb-1 [&_h6]:mt-3 [&_h6]:mb-1 [&_code]:bg-black/5 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:text-[0.9em] [&_table]:w-full [&_table]:border-collapse [&_table]:my-4 [&_table]:text-sm [&_th]:border [&_th]:border-gray-200 [&_th]:px-2 [&_th]:py-1 [&_th]:bg-black/5 [&_td]:border [&_td]:border-gray-200 [&_td]:px-2 [&_td]:py-1 [&_figure]:my-4 [&_figcaption]:text-sm [&_figcaption]:text-gray-500 [&_figcaption]:mt-1',
-              !unread() && 'reading-read',
-            ]}
-          />
-        </Show>
+        <div
+          class={['entry-fold', { 'entry-fold-animate': animateFold() }]}
+          data-open={open() ? 'true' : 'false'}
+          onTransitionEnd={(event) => {
+            if (
+              event.target === event.currentTarget &&
+              event.propertyName === 'grid-template-rows' &&
+              !showContent()
+            ) {
+              setRendered(false)
+            }
+          }}
+        >
+          <div class="min-h-0 overflow-hidden">
+            <Show when={rendered()}>
+              <div
+                ref={sinkBody}
+                class={[
+                  'reading text-base mt-4 [&_blockquote]:my-4 [&_blockquote]:border-l-4 [&_blockquote]:border-gray-200 [&_blockquote]:pl-4 [&_blockquote]:text-gray-500 [&_blockquote]:italic [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-4 [&_ul]:space-y-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-4 [&_ol]:space-y-1 [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_h4]:text-base [&_h5]:text-sm [&_h6]:text-xs [&_h1]:font-bold [&_h2]:font-bold [&_h3]:font-semibold [&_h4]:font-semibold [&_h5]:font-semibold [&_h6]:font-semibold [&_h1]:mt-6 [&_h1]:mb-3 [&_h2]:mt-5 [&_h2]:mb-2 [&_h3]:mt-4 [&_h3]:mb-1 [&_h4]:mt-3 [&_h4]:mb-1 [&_h5]:mt-3 [&_h5]:mb-1 [&_h6]:mt-3 [&_h6]:mb-1 [&_code]:bg-black/5 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:text-[0.9em] [&_table]:w-full [&_table]:border-collapse [&_table]:my-4 [&_table]:text-sm [&_th]:border [&_th]:border-gray-200 [&_th]:px-2 [&_th]:py-1 [&_th]:bg-black/5 [&_td]:border [&_td]:border-gray-200 [&_td]:px-2 [&_td]:py-1 [&_figure]:my-4 [&_figcaption]:text-sm [&_figcaption]:text-gray-500 [&_figcaption]:mt-1',
+                  !unread() && 'reading-read',
+                ]}
+              />
+            </Show>
+          </div>
+        </div>
       </div>
     </article>
   )

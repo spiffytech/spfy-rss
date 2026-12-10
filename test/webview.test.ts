@@ -3346,3 +3346,368 @@ it('YouTube entries show the video length in the collapsed row and the descripti
     cleanup.sqlite.close()
   }
 }, 60_000)
+
+it('k after G lands on the last entry, and k at index 0 leaves it unread', async () => {
+  restoreUnread()
+  const feedId = fixtureFeedId()
+  const cleanupPrefs = openDatabase(fixtureDbPath)
+  cleanupPrefs.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', [`feed:${feedId}`])
+  cleanupPrefs.sqlite.close()
+
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await openFeedView(view, feedId)
+    await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 5'))
+
+    const measure = () =>
+      view.evaluate(`(() => {
+        const el = document.querySelector('[data-testid="entry-scroll"]')
+        const pane = el.getBoundingClientRect()
+        const cards = [...document.querySelectorAll('[data-entry-id]')]
+        const index = cards.findIndex((c) => c.getBoundingClientRect().bottom > pane.top + 1)
+        const card = index >= 0 ? cards[index] : null
+        return JSON.stringify({
+          index,
+          n: cards.length,
+          firstUnread: cards[0] ? !cards[0].className.includes('bg-gray-100') : null,
+          lastBottomAbovePaneTop: cards[cards.length - 1].getBoundingClientRect().bottom <= pane.top,
+          offset: card ? Math.round(card.getBoundingClientRect().top - pane.top) : null,
+        })
+      })()`)
+    const readMeasure = async () =>
+      JSON.parse((await measure()) as string) as {
+        index: number
+        n: number
+        firstUnread: boolean | null
+        lastBottomAbovePaneTop: boolean
+        offset: number | null
+      }
+
+    // k at index 0 must be a no-op so the following j still takes entry 0.
+    await view.press('k')
+    await Bun.sleep(400)
+    expect((await readMeasure()).firstUnread).toBe(true)
+
+    await view.press('j')
+    await Bun.sleep(400)
+    expect((await readMeasure()).firstUnread).toBe(false)
+
+    // Load all rows so G jumps straight to the bottom padding, then press k.
+    await loadAllRows(view)
+    await view.press('G')
+    await Bun.sleep(200)
+    const atBottom = await readMeasure()
+    expect(atBottom.lastBottomAbovePaneTop).toBe(true)
+
+    await view.press('k')
+    await Bun.sleep(300)
+    const afterK = await readMeasure()
+    expect(afterK.index).toBe(afterK.n - 1)
+    expect(Math.abs(afterK.offset ?? 999)).toBeLessThanOrEqual(2)
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
+it('mid-glide j+m acts on the target entry, and g cancels an active glide', async () => {
+  restoreUnread()
+  const feedId = fixtureFeedId()
+  setFixturePrefs({ viewMode: 'expanded', hideReadItems: false, sort: 'oldest' })
+
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await openFeedView(view, feedId)
+    await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 5'))
+
+    const state = async () =>
+      JSON.parse(
+        (await view.evaluate(`(() => {
+          const el = document.querySelector('[data-testid="entry-scroll"]')
+          const pane = el.getBoundingClientRect()
+          const cards = [...document.querySelectorAll('[data-entry-id]')]
+          const index = cards.findIndex((c) => c.getBoundingClientRect().bottom > pane.top + 1)
+          return JSON.stringify({
+            index,
+            scrollTop: Math.round(el.scrollTop),
+            unread0: !cards[0].className.includes('bg-gray-100'),
+            unread1: !cards[1].className.includes('bg-gray-100'),
+          })
+        })()`)) as string,
+      ) as { index: number; scrollTop: number; unread0: boolean; unread1: boolean }
+
+    // First j takes card 0.
+    await view.press('j')
+    await Bun.sleep(300)
+    expect((await state()).unread0).toBe(false)
+
+    // Press j to start gliding to card 1, then press m mid-glide (within ~25ms).
+    await view.press('j')
+    await Bun.sleep(25)
+    await view.press('m')
+    await Bun.sleep(400)
+    const afterMidGlideM = await state()
+    expect(afterMidGlideM.index).toBe(1)
+    expect(afterMidGlideM.unread0).toBe(false)
+    expect(afterMidGlideM.unread1).toBe(true)
+
+    // Press j toward card 2, interrupt mid-glide with g, and verify the glide stays at 0.
+    await view.press('j')
+    await Bun.sleep(25)
+    await view.press('g')
+    await Bun.sleep(250)
+    expect((await state()).scrollTop).toBe(0)
+
+    // Pressing j right after g starts from index 0 (advancing to 1 since card 0 is read), not 3.
+    await view.press('j')
+    await Bun.sleep(250)
+    expect((await state()).index).toBe(1)
+  } finally {
+    await view.close()
+    const cleanup = openDatabase(fixtureDbPath)
+    cleanup.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', [`feed:${feedId}`])
+    cleanup.sqlite.close()
+  }
+}, 60_000)
+
+it('modified shortcuts and open dialogs do not trigger j/k navigation', async () => {
+  restoreUnread()
+  const feedId = fixtureFeedId()
+  const cleanupPrefs = openDatabase(fixtureDbPath)
+  cleanupPrefs.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', [`feed:${feedId}`])
+  cleanupPrefs.sqlite.close()
+
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await openFeedView(view, feedId)
+    await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 5'))
+
+    // Take card 0 so scrollTop is still 0 and card 1 is still unread.
+    await view.press('j')
+    await Bun.sleep(300)
+
+    await view.press('j', { modifiers: ['Control'] })
+    await Bun.sleep(250)
+
+    await view.click('[data-testid="feed-menu-trigger"]')
+    await view.evaluate(until(`return document.querySelector('dialog[open]') ? 1 : 0`))
+    await view.press('j')
+    await view.press('ArrowDown')
+    await Bun.sleep(250)
+    await view.press('Escape')
+    await view.evaluate(until(`return document.querySelector('dialog[open]') ? 0 : 1`))
+
+    const after = JSON.parse(
+      (await view.evaluate(`(() => {
+        const el = document.querySelector('[data-testid="entry-scroll"]')
+        const cards = [...document.querySelectorAll('[data-entry-id]')]
+        return JSON.stringify({
+          scrollTop: Math.round(el.scrollTop),
+          unread1: !cards[1].className.includes('bg-gray-100'),
+        })
+      })()`)) as string,
+    ) as { scrollTop: number; unread1: boolean }
+    expect(after.scrollTop).toBe(0)
+    expect(after.unread1).toBe(true)
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
+it('list view: re-expanding renders the body, and j mid-collapse lands on the next row', async () => {
+  restoreUnread()
+  const feedId = fixtureFeedId()
+  setFixturePrefs({ viewMode: 'list', hideReadItems: false, sort: 'oldest' })
+
+  const view = new Bun.WebView({ width: 1100, height: 900 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await openFeedView(view, feedId)
+    await view.evaluate(
+      until(`const c = document.querySelector('[data-entry-id]')
+        return c && c.getBoundingClientRect().height < 200 ? 1 : 0`),
+    )
+
+    // Expand card 0, collapse it, then re-expand: the body must re-sink instead of staying blank.
+    await view.evaluate(`document.querySelector('[data-entry-id]').click()`)
+    await view.evaluate(
+      until(
+        `const b = document.querySelector('[data-entry-id] .reading'); return b && b.textContent.trim().length > 0 ? 1 : 0`,
+      ),
+    )
+    await Bun.sleep(220)
+
+    await view.evaluate(`document.querySelector('[data-entry-id]').click()`)
+    await view.evaluate(until(`return document.querySelector('[data-entry-id] .reading') ? 0 : 1`))
+
+    await view.evaluate(`document.querySelector('[data-entry-id]').click()`)
+    await view.evaluate(
+      until(
+        `const b = document.querySelector('[data-entry-id] .reading'); return b && b.textContent.trim().length > 0 ? 1 : 0`,
+      ),
+    )
+    await Bun.sleep(220)
+
+    // Collapse card 0 and press j immediately during the 150ms CSS fold transition.
+    await view.evaluate(`document.querySelector('[data-entry-id]').click()`)
+    await Bun.sleep(20)
+    await view.press('j')
+    await Bun.sleep(300)
+
+    const landed = JSON.parse(
+      (await view.evaluate(`(() => {
+        const el = document.querySelector('[data-testid="entry-scroll"]')
+        const pane = el.getBoundingClientRect()
+        const cards = [...document.querySelectorAll('[data-entry-id]')]
+        const index = cards.findIndex((c) => c.getBoundingClientRect().bottom > pane.top + 1)
+        const card = cards[index]
+        return JSON.stringify({
+          index,
+          offset: card ? Math.round(card.getBoundingClientRect().top - pane.top) : null,
+        })
+      })()`)) as string,
+    ) as { index: number; offset: number | null }
+    expect(landed.index).toBe(1)
+    expect(Math.abs(landed.offset ?? 999)).toBeLessThanOrEqual(4)
+
+    // Double v toggle (list -> expanded -> list -> expanded) must also keep bodies populated.
+    await view.press('v')
+    await view.evaluate(
+      until(
+        `const b = document.querySelectorAll('[data-entry-id] .reading'); return b.length >= 2 ? 1 : 0`,
+      ),
+    )
+    await view.press('v')
+    await view.evaluate(until(`return document.querySelector('[data-entry-id] .reading') ? 0 : 1`))
+    await view.press('v')
+    await view.evaluate(
+      until(
+        `const b = document.querySelector('[data-entry-id] .reading'); return b && b.textContent.trim().length > 0 ? 1 : 0`,
+      ),
+    )
+  } finally {
+    await view.close()
+    const cleanup = openDatabase(fixtureDbPath)
+    cleanup.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', [`feed:${feedId}`])
+    cleanup.sqlite.close()
+  }
+}, 60_000)
+
+it('returning to a freshly reopened feed after tab switch does not restore a stale scroll anchor', async () => {
+  restoreUnread()
+  const feedId = fixtureFeedId()
+  setFixturePrefs({ viewMode: 'list', hideReadItems: false, sort: 'oldest' })
+
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await openFeedView(view, feedId)
+
+    // Step down several rows and wait for scroll-memory to save.
+    for (let i = 0; i < 5; i++) {
+      await view.press('j')
+      await Bun.sleep(160)
+    }
+    await view.evaluate(until(`return sessionStorage.getItem('mf-scroll:2')`))
+
+    // Leave for Home, then re-open the same feed from the sidebar at top.
+    await view.click('[data-testid="home-link"]')
+    await view.evaluate(until(`return document.querySelector('[data-testid="home"]') ? 1 : 0`))
+    await view.click(`[data-testid="feed-panel"] a[href="/?feed=${feedId}"]`)
+    await view.evaluate(
+      until(`return document.querySelectorAll('[data-entry-id]').length > 0 ? 1 : 0`),
+    )
+    await Bun.sleep(200)
+
+    // Simulate opening an entry in another tab and returning (visibility hidden -> visible).
+    const topAfterReturn = (await view.evaluate(`
+      (async () => {
+        try {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+          document.dispatchEvent(new Event('visibilitychange'))
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+          document.dispatchEvent(new Event('visibilitychange'))
+        } finally {
+          delete document.visibilityState
+        }
+        await new Promise((r) => setTimeout(r, 200))
+        return Math.round(document.querySelector('[data-testid="entry-scroll"]').scrollTop)
+      })()
+    `)) as number
+    expect(topAfterReturn).toBe(0)
+  } finally {
+    await view.close()
+    const cleanup = openDatabase(fixtureDbPath)
+    cleanup.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', [`feed:${feedId}`])
+    cleanup.sqlite.close()
+  }
+}, 60_000)
+
+it('search pagination does not duplicate page-1 entries marked read before loading page 2', async () => {
+  restoreUnread()
+  const feedId = fixtureFeedId()
+  const cleanupPrefs = openDatabase(fixtureDbPath)
+  cleanupPrefs.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', [`feed:${feedId}`])
+  cleanupPrefs.sqlite.close()
+
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await view.navigate(`${BASE}/?search=Plain`)
+    await view.evaluate(
+      until('return document.querySelectorAll("[data-entry-id]").length === 100 ? 1 : 0'),
+    )
+
+    // Mark the first page-1 hit read (moving it to bucket = 1 in SQLite), then load page 2.
+    const firstId = (await view.evaluate(
+      `document.querySelector('[data-entry-id]').getAttribute('data-entry-id')`,
+    )) as string
+    await view.press('m')
+    await view.evaluate(
+      until(
+        `const c = document.querySelector('[data-entry-id="${firstId}"]'); return c && c.className.includes('bg-gray-100') ? 1 : 0`,
+      ),
+    )
+    await view.evaluate(`
+      (async () => {
+        const el = document.querySelector('[data-testid="entry-scroll"]')
+        for (let i = 0; i < 20 && document.querySelectorAll('[data-entry-id]').length <= 100; i++) {
+          const s = document.getElementById('entry-sentinel')
+          if (s) {
+            const top = s.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
+            el.scrollTop = top - el.clientHeight + 100
+          }
+          await new Promise((r) => setTimeout(r, 100))
+        }
+        return true
+      })()
+    `)
+    await view.evaluate(
+      until('return document.querySelectorAll("[data-entry-id]").length > 100 ? 1 : 0'),
+    )
+
+    const report = JSON.parse(
+      (await view.evaluate(`(() => {
+        const ids = [...document.querySelectorAll('[data-entry-id]')].map((el) => el.getAttribute('data-entry-id'))
+        return JSON.stringify({
+          total: ids.length,
+          unique: new Set(ids).size,
+          firstCount: ids.filter((id) => id === ${JSON.stringify(firstId)}).length,
+        })
+      })()`)) as string,
+    ) as { total: number; unique: number; firstCount: number }
+    expect(report.total).toBeGreaterThan(100)
+    expect(report.unique).toBe(report.total)
+    expect(report.firstCount).toBe(1)
+  } finally {
+    await view.close()
+  }
+}, 60_000)

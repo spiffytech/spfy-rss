@@ -38,6 +38,15 @@ type Options = {
   /** A mode that owns its own top position (the recent-read list) must not be
    *  yanked back to the unread window's saved anchor. */
   shouldRestore?: () => boolean
+  /** Active keyboard cursor, when one is set, so saving mid-glide captures the target. */
+  currentAnchor?: () => Omit<Saved, 'view'> | null
+}
+
+let activeCancelRestore: (() => void) | null = null
+
+/** Abort any active reload/bfcache scroll-restoration loop. */
+export const cancelScrollRestore = (): void => {
+  activeCancelRestore?.()
 }
 
 /** The first card still visible at the top of the pane, and where its top sits. */
@@ -58,7 +67,7 @@ const anchorOf = (container: HTMLElement): Omit<Saved, 'view'> | null => {
 const save = (options: Options): void => {
   const container = scrollRoot()
   if (!container) return
-  const anchor = anchorOf(container)
+  const anchor = options.currentAnchor?.() ?? anchorOf(container)
   if (!anchor) return
   try {
     const saved: Saved = { view: options.viewKey(), ...anchor }
@@ -109,15 +118,27 @@ export const clearScrollMemory = (): void => {
 export const installScrollMemory = (options: Options): (() => void) => {
   let stopped = false
   let deadline = 0
+  let restoreRaf: number | null = null
   let saveTimer: ReturnType<typeof setTimeout> | undefined
+
+  const cancelRestore = (): void => {
+    deadline = 0
+    if (restoreRaf != null) {
+      cancelAnimationFrame(restoreRaf)
+      restoreRaf = null
+    }
+  }
+  activeCancelRestore = cancelRestore
 
   const retry = (): void => {
     if (stopped) return
     if (performance.now() > deadline) return
-    requestAnimationFrame(restore)
+    if (restoreRaf != null) cancelAnimationFrame(restoreRaf)
+    restoreRaf = requestAnimationFrame(restore)
   }
 
   const restore = (): void => {
+    restoreRaf = null
     if (stopped) return
     if (options.shouldRestore && !options.shouldRestore()) return
     const saved = load(options.viewKey())
@@ -149,7 +170,8 @@ export const installScrollMemory = (options: Options): (() => void) => {
     save(options)
   }
   const onVisible = (): void => {
-    if (document.visibilityState === 'visible') startRestore()
+    if (document.visibilityState === 'hidden') onHide()
+    else if (document.visibilityState === 'visible') startRestore()
   }
   const onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted) return
@@ -157,7 +179,8 @@ export const installScrollMemory = (options: Options): (() => void) => {
   }
   const onFreeze = (): void => onHide()
   const onResume = (): void => startRestore()
-  const onScroll = (): void => {
+  const onScroll = (event: Event): void => {
+    if (event.target !== scrollRoot()) return
     if (saveTimer) clearTimeout(saveTimer)
     saveTimer = setTimeout(onHide, SAVE_DEBOUNCE_MS)
   }
@@ -176,6 +199,8 @@ export const installScrollMemory = (options: Options): (() => void) => {
 
   return () => {
     stopped = true
+    cancelRestore()
+    if (activeCancelRestore === cancelRestore) activeCancelRestore = null
     if (saveTimer) clearTimeout(saveTimer)
     removeEventListener('pagehide', onHide)
     removeEventListener('pageshow', onPageShow)

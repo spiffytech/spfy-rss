@@ -13,7 +13,7 @@
  */
 import { READ_LINE_FRACTION, isPastReadLine } from '../shared/reading'
 import type { EntryId } from '../shared/ids'
-import { scrollRoot } from './nav'
+import { isProgrammaticScroll, noteUserScrollInput, scrollRoot } from './nav'
 import type { Reader } from './reader'
 
 type TrackedCard = { el: HTMLElement; entryId: EntryId }
@@ -37,7 +37,7 @@ export const markScrolledPastRead = (r: Reader): void => {
   frame = requestAnimationFrame(() => {
     frame = null
     // canAutoRead owns the full guard; this is just the cheapest pre-check.
-    if (!r.session.userHasScrolled) return
+    if (!r.hasUserScrolled()) return
     const container = scrollContainer()
     if (!container) return
     const rect = container.getBoundingClientRect()
@@ -63,31 +63,53 @@ export const markScrolledPastRead = (r: Reader): void => {
  * Returns the cleanup.
  */
 export const watchScroll = (r: Reader): (() => void) => {
-  const onScroll = (): void => {
+  const onUserInput = (event: Event): void => {
     const container = scrollContainer()
     if (!container) return
-    // A scroll landing at scrollTop 0 is our own programmatic reset — a fresh
-    // list replacing the old one, or a reshaped window — not user intent.
-    // `scrollListToTop` already disarms the pass; this catches the clamp the
-    // browser performs when a list shrinks under a deep position while that
-    // reset is still settling. Without it, opening a feed armed the auto-read
-    // pass and marked its first entry read.
-    if (container.scrollTop === 0) return
-    r.setSession((draft) => {
-      draft.userHasScrolled = true
-    })
+    const target = event.target
+    if (event.type === 'pointerdown') {
+      if (target !== container) return
+    } else if (!(target instanceof Node) || !container.contains(target)) {
+      return
+    }
+    noteUserScrollInput()
+  }
+
+  const onScroll = (event: Event): void => {
+    const container = scrollContainer()
+    if (!container || event.target !== container) return
     // The other end-of-list sensor, and the one that survives a jump: an
     // IntersectionObserver only reports a *change*, so a programmatic or very
     // fast scroll can skip the sentinel's band entirely and never be seen. This
     // only ever sets the demand — the observer is the one that clears it, since
-    // it can tell "not reached yet" from "scrolled past".
+    // it can tell "not reached yet" from "scrolled past". Checked before the
+    // programmatic guard so `j` near the bottom still triggers paging.
     if (container.scrollTop + container.clientHeight >= container.scrollHeight - 200) {
       r.wantNextPage(true)
     }
+    if (isProgrammaticScroll(container)) return
+    // A scroll landing at scrollTop 0 is our own programmatic reset — or a
+    // manual scroll back to the very top / browser shrink clamp — never arm
+    // auto-read from it, though still drop any stale cursor.
+    if (container.scrollTop === 0) {
+      r.onManualJump()
+      return
+    }
+    noteUserScrollInput()
+    r.onUserScroll()
     markScrolledPastRead(r)
   }
+
   document.addEventListener('scroll', onScroll, { capture: true, passive: true })
-  return () => document.removeEventListener('scroll', onScroll, { capture: true })
+  document.addEventListener('wheel', onUserInput, { capture: true, passive: true })
+  document.addEventListener('touchmove', onUserInput, { capture: true, passive: true })
+  document.addEventListener('pointerdown', onUserInput, { capture: true, passive: true })
+  return () => {
+    document.removeEventListener('scroll', onScroll, { capture: true })
+    document.removeEventListener('wheel', onUserInput, { capture: true })
+    document.removeEventListener('touchmove', onUserInput, { capture: true })
+    document.removeEventListener('pointerdown', onUserInput, { capture: true })
+  }
 }
 
 /**

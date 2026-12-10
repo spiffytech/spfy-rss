@@ -1,13 +1,11 @@
 /**
- * Scroll-into-view for keyboard and button navigation.
+ * Visual scroll-into-view for keyboard and button navigation.
  *
- * Animated, but started synchronously: the motion is the browser's, not a
- * side-effect of the write that follows, so pressing Next moves the view at once
- * instead of after the server answers.
- *
- * While a scroll is in flight its destination is the reader's anchor — a card
- * that is animating past the reading band is not where the next press should
- * count from, or fast key repeat under-shoots.
+ * Pure presentation: the reading cursor lives in the reader, so this module
+ * never feeds back into navigation targets. Re-measuring the element each frame
+ * keeps concurrent collapses or image loads from overshooting, and recording
+ * the last programmatic `scrollTop` lets the scroll observer tell keyboard
+ * jumps apart from manual scrolling.
  */
 import type { EntryId } from '../shared/ids'
 
@@ -15,10 +13,7 @@ import type { EntryId } from '../shared/ids'
 const DURATION_MS = 120
 
 let rafId: number | null = null
-let destination: EntryId | null = null
-
-/** The card the current scroll is heading for, or null when at rest. */
-export const navTarget = (): EntryId | null => destination
+let expectedTop: number | null = null
 
 /**
  * The reading pane's scroll container.
@@ -35,36 +30,67 @@ export const scrollRoot = (): HTMLElement | null => {
 
 const scrollerFor = (el: HTMLElement): HTMLElement | null => scrollRoot() ?? el.parentElement
 
+const targetScrollTop = (el: HTMLElement, scroller: HTMLElement): number =>
+  scroller.scrollTop + (el.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
+
+/** Write `scrollTop` programmatically and remember the clamped value so the
+ *  scroll listener does not treat it as user scrolling. */
+export const setScrollTop = (scroller: HTMLElement, top: number): void => {
+  scroller.scrollTop = top
+  expectedTop = scroller.scrollTop
+}
+
+/** Stop any in-flight `j`/`k` scroll glide. */
+export const cancelScroll = (): void => {
+  if (rafId != null) {
+    cancelAnimationFrame(rafId)
+    rafId = null
+  }
+}
+
+/** Stop any in-flight glide and drop programmatic scroll ownership after manual input. */
+export const noteUserScrollInput = (): void => {
+  cancelScroll()
+  expectedTop = null
+}
+
+/** Whether `scroller`'s current position still matches our own last programmatic write. */
+export const isProgrammaticScroll = (scroller: HTMLElement): boolean =>
+  expectedTop !== null && Math.abs(scroller.scrollTop - expectedTop) <= 1
+
 export const scrollToEntry = (entryId: EntryId): void => {
   const el = document.getElementById(`entry-${entryId}`)
   if (!el) return
   const scroller = scrollerFor(el)
   if (!scroller) return
 
+  cancelScroll()
   const from = scroller.scrollTop
-  const to = from + (el.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
-
-  if (rafId != null) cancelAnimationFrame(rafId)
-  destination = entryId
+  const initialTarget = targetScrollTop(el, scroller)
 
   const settle = (): void => {
-    scroller.scrollTop = to
     rafId = null
-    destination = null
+    if (!el.isConnected) return
+    setScrollTop(scroller, targetScrollTop(el, scroller))
   }
 
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
-  if (reduceMotion || Math.abs(to - from) < 1) {
+  if (reduceMotion || Math.abs(initialTarget - from) < 1) {
     settle()
     return
   }
 
   const started = performance.now()
   const step = (now: number): void => {
+    if (!el.isConnected) {
+      rafId = null
+      return
+    }
     const progress = Math.min(1, (now - started) / DURATION_MS)
     // easeInOutQuad: no jerk at either end.
     const eased = progress < 0.5 ? 2 * progress * progress : 1 - (-2 * progress + 2) ** 2 / 2
-    scroller.scrollTop = from + (to - from) * eased
+    const target = targetScrollTop(el, scroller)
+    setScrollTop(scroller, from + (target - from) * eased)
     if (progress < 1) {
       rafId = requestAnimationFrame(step)
     } else {

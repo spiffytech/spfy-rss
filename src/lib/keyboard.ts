@@ -41,6 +41,9 @@ export const attachKeyboard = (r: Reader, onToggleViewMode: () => void): (() => 
   }
 
   const onKeydown = (event: KeyboardEvent) => {
+    // Browser/OS modified shortcuts and open modal dialogs own their keys.
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    if (document.querySelector('dialog[open]')) return
     // Don't hijack typing: bail when focus is inside a text/edit control.
     const target = event.target as HTMLElement | null
     if (target && target.closest('input, textarea, select, [contenteditable="true"]')) return
@@ -69,12 +72,14 @@ export const attachKeyboard = (r: Reader, onToggleViewMode: () => void): (() => 
       r.markDisplayed()
     } else if (event.key === ' ') {
       event.preventDefault()
+      r.onManualJump()
       page(event.shiftKey ? -1 : 1)
     } else if (event.key === 'g' || event.key === 'G') {
       const pane = scrollPane()
       if (!pane) return
       event.preventDefault()
-      pane.scrollTop = event.key === 'g' ? 0 : pane.scrollHeight
+      r.onManualJump()
+      pane.scrollTop = event.key === 'g' && !event.shiftKey ? 0 : pane.scrollHeight
     } else if (event.key === '/') {
       // Desktop only: the mobile search box lives in the feed menu, which this
       // shortcut deliberately does not open.

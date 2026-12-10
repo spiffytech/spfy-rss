@@ -29,7 +29,7 @@ import {
 
 import * as api from '../server/actions'
 
-import { clampNavIndex, shouldAutoRead } from '../shared/reading'
+import { shouldAutoRead } from '../shared/reading'
 import { filterIdentity, hasView, searchScopeLabel, type EntriesFilter } from '../shared/filter'
 import type { CategoryId, EntryId, FeedId } from '../shared/ids'
 import {
@@ -42,8 +42,9 @@ import {
 } from '../shared/prefs'
 import type { EntrySummary, FeedPanelResult, ViewCursor } from '../shared/types'
 import { compareTitlesCI, computeUnreadCount } from '../shared/util'
-import { navTarget, scrollRoot, scrollToEntry } from './nav'
+import { cancelScroll, noteUserScrollInput, scrollRoot, scrollToEntry, setScrollTop } from './nav'
 import { consumeBackForward, navigationWasBackForward } from './nav-intent'
+import { cancelScrollRestore, clearScrollMemory } from './scroll-memory'
 import { checkVersion, updateAvailable } from './version'
 
 /** One screenful; scrolling asks for another. */
@@ -57,6 +58,16 @@ const chunks = <T>(items: T[], size: number): T[][] => {
   const out: T[][] = []
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
   return out
+}
+
+/** Append fetched rows without introducing duplicate entry IDs. */
+const appendUnique = (rows: EntrySummary[], incoming: EntrySummary[]): void => {
+  const seen = new Set(rows.map((row) => row.id))
+  for (const row of incoming) {
+    if (seen.has(row.id)) continue
+    seen.add(row.id)
+    rows.push(row)
+  }
 }
 
 type ReadMode = 'unread' | 'recent'
@@ -79,7 +90,6 @@ export type ReaderSession = {
   /** The requested list mode. The page projection may resolve it differently
    *  (recent with no read rows falls back to unread). */
   mode: ReadMode
-  userHasScrolled: boolean
   /**
    * The end of the list is in view and the page that would continue it has not
    * been asked for yet.
@@ -107,8 +117,6 @@ export type ReaderSession = {
   serverReadStatus: Record<EntryId, 'read' | 'unread'>
   /** The same, for the star: written only by `setStar`. */
   serverStarred: Record<EntryId, boolean>
-  /** Has navigation moved past the card the list opened on? */
-  navStarted: boolean
   /** Rows to hold; grows as you scroll. */
   wanted: number
   /** Bumped to ask the list to start over from the newest row. */
@@ -175,13 +183,11 @@ export const createReader = (filter: () => EntriesFilter) => {
 
   const [session, setSession] = createStore<ReaderSession>({
     mode: initialMode,
-    userHasScrolled: false,
     nextPageWanted: false,
     expandedIds: [],
     viewModeOverride: null,
     serverReadStatus: {},
     serverStarred: {},
-    navStarted: false,
     renameId: null,
     renameKind: null,
     renameTitle: '',
@@ -189,6 +195,33 @@ export const createReader = (filter: () => EntriesFilter) => {
     wanted: PAGE_SIZE,
     listGen: 0,
   })
+
+  /**
+   * Imperative gesture state: read synchronously by keyboard/scroll handlers,
+   * never read by JSX. Keeping it out of `session` guarantees Solid 2 store
+   * transactions can never park `userHasScrolled` or the cursor across writes.
+   */
+  let userHasScrolled = false
+  let cursorId: EntryId | null = null
+
+  const hasUserScrolled = (): boolean => userHasScrolled
+
+  const onUserScroll = (): void => {
+    userHasScrolled = true
+    cursorId = null
+    cancelScrollRestore()
+  }
+
+  const onManualJump = (): void => {
+    noteUserScrollInput()
+    cursorId = null
+    cancelScrollRestore()
+  }
+
+  const activeCursorAnchor = (): { anchor: EntryId; offset: number } | null =>
+    cursorId !== null && entries().some((entry) => entry.id === cursorId)
+      ? { anchor: cursorId, offset: 0 }
+      : null
 
   /**
    * Rows the reader explicitly un-read this session: the scroll pass and `j`
@@ -403,18 +436,20 @@ export const createReader = (filter: () => EntriesFilter) => {
               prefetched = null
               tail = null
               tailAppend = null
-              rows.push(...snapshot(ahead.entries))
+              appendUnique(rows, snapshot(ahead.entries))
               count += ahead.entries.length
               draft.nextCursor = ahead.nextCursor
               cursor = wire(ahead.nextCursor)
+              if (ahead.entries.length === 0) break
               continue
             }
             if (!cursor) break
             const next = await trackFetch(() => api.viewEntries(wire(filter()), wire(cursor)))
-            rows.push(...snapshot(next.entries))
+            appendUnique(rows, snapshot(next.entries))
             count += next.entries.length
             draft.nextCursor = next.nextCursor
             cursor = wire(next.nextCursor)
+            if (next.entries.length === 0) break
           }
         }
       } catch (error) {
@@ -491,8 +526,7 @@ export const createReader = (filter: () => EntriesFilter) => {
   const hidesReadItems = (): boolean => feedPrefs()?.hideReadItems ?? DEFAULT_HIDE_READ_ITEMS
 
   const effectiveViewMode = (): 'expanded' | 'list' =>
-    session.viewModeOverride ??
-    (currentFeedId() ? panel.feedPrefs[currentFeedId()!]?.viewMode : undefined) ??
+    (currentFeedId() ? panel.feedPrefs[currentFeedId()!]?.viewMode : session.viewModeOverride) ??
     DEFAULT_VIEW_MODE
 
   /** What a search is confined to, or null when it spans everything. */
@@ -707,10 +741,9 @@ export const createReader = (filter: () => EntriesFilter) => {
     if (filter().search) return false
     const entry = entries().find((candidate) => candidate.id === entryId)
     if (!entry || entry.status === 'read') return false
-    const feedPrefs = currentFeedId() ? panel.feedPrefs[currentFeedId()!] : undefined
     return shouldAutoRead({
-      viewMode: session.viewModeOverride ?? feedPrefs?.viewMode ?? DEFAULT_VIEW_MODE,
-      userHasScrolled: viaScroll ? session.userHasScrolled : true,
+      viewMode: effectiveViewMode(),
+      userHasScrolled: viaScroll ? userHasScrolled : true,
       disabledAutoReadFeeds: (panel.userPrefs.disabledAutoReadFeeds ?? []) as FeedId[],
       keepUnreadIds: [...keepUnreadIds],
       feedId: entry.feedId,
@@ -748,18 +781,26 @@ export const createReader = (filter: () => EntriesFilter) => {
   const anchorIndex = (): number => {
     const container = scrollRoot()
     const list = entries()
-    if (!container) return 0
+    if (!container || list.length === 0) return 0
     const paneTop = container.getBoundingClientRect().top
     for (let index = 0; index < list.length; index++) {
       const element = document.getElementById(`entry-${list[index]!.id}`)
       if (!element) continue
       if (element.getBoundingClientRect().bottom > paneTop) return index
     }
-    return list.length - 1
+    // Past the last card (in the bottom padding): return list.length so `k`
+    // steps onto the last card (`list.length - 1`) instead of skipping it.
+    return list.length
   }
 
-  /** The entry the keyboard acts on: whatever is at the band. */
-  const currentEntryId = (): EntryId | null => entries()[anchorIndex()]?.id ?? null
+  /** The entry the keyboard acts on: the active cursor if present, else the card at the top band. */
+  const currentEntryId = (): EntryId | null => {
+    const list = entries()
+    if (list.length === 0) return null
+    if (cursorId !== null && list.some((entry) => entry.id === cursorId)) return cursorId
+    const index = Math.min(anchorIndex(), list.length - 1)
+    return list[index]?.id ?? null
+  }
 
   /**
    * Move the reading anchor (j/k and the prev/next buttons).
@@ -772,31 +813,47 @@ export const createReader = (filter: () => EntriesFilter) => {
   const moveAndRead = (delta: 1 | -1): void => {
     const list = entries()
     if (list.length === 0) return
+    cancelScrollRestore()
     const ids = list.map((entry) => entry.id)
 
-    // During an animated scroll the destination is the anchor: the card drifting
-    // past the band is not where the next press should count from.
-    const target = navTarget()
-    const targeted = target ? ids.indexOf(target) : -1
-    const anchor = targeted >= 0 ? targeted : anchorIndex()
+    const cursorIndex = cursorId !== null ? ids.indexOf(cursorId) : -1
+    const hasCursor = cursorIndex >= 0
+    const anchor = hasCursor ? cursorIndex : anchorIndex()
+
+    if (anchor >= ids.length) {
+      if (delta === 1) {
+        if (page.nextCursor) loadMore()
+        return
+      }
+      const lastId = ids[ids.length - 1]!
+      cursorId = lastId
+      scrollToEntry(lastId)
+      if (canAutoRead(lastId)) markRead([lastId])
+      return
+    }
 
     const current = list[anchor]
     const taking =
       delta === 1 &&
-      !session.userHasScrolled &&
-      !session.navStarted &&
+      !userHasScrolled &&
+      !hasCursor &&
       current !== undefined &&
       canAutoRead(current.id)
-    const index = taking ? anchor : clampNavIndex(anchor + delta, ids.length)
+    if (!taking) {
+      const raw = anchor + delta
+      if (raw < 0) return
+      if (raw >= ids.length) {
+        if (page.nextCursor) loadMore()
+        return
+      }
+    }
+    const index = taking ? anchor : anchor + delta
     const nextId = ids[index]!
 
-    // Started synchronously: this is a keyboard gesture, and the scroll must not
-    // queue behind the write that follows it.
+    cursorId = nextId
     scrollToEntry(nextId)
-    setSession((draft) => {
-      draft.navStarted = true
-    })
     if (canAutoRead(nextId)) markRead([nextId])
+    if (delta === 1 && index >= ids.length - 5 && page.nextCursor) loadMore()
   }
 
   /**
@@ -952,16 +1009,19 @@ export const createReader = (filter: () => EntriesFilter) => {
    */
   let knownView: string | null = null
 
-  const startFreshView = (bumpGen: boolean, forceUnread = false): void => {
-    const key = viewKey()
+  const startFreshView = (
+    bumpGen: boolean,
+    forceUnread = false,
+    key = viewKey(),
+    allowRecent = hasView(filter()) && !filter().search,
+  ): void => {
     const first = knownView === null
     knownView = key
     // Only an actual back/forward opens the read mode. Everything else —
     // sidebar click, active-feed reset, reload, search — is unread.
     const fromHistory =
       !forceUnread && (first ? navigationWasBackForward() : consumeBackForward(key))
-    const mode: ReadMode =
-      fromHistory && hasView(filter()) && !filter().search ? 'recent' : 'unread'
+    const mode: ReadMode = fromHistory && allowRecent ? 'recent' : 'unread'
 
     resetPrefetch()
     // The reader owns this page, and this page is gone. An error banner about a
@@ -970,9 +1030,14 @@ export const createReader = (filter: () => EntriesFilter) => {
     // Synchronous, like the guard it clears: the next `j` must not inherit it.
     keepUnreadIds.clear()
     noteKeepChange()
+    userHasScrolled = false
+    cursorId = null
+    if (!first) {
+      cancelScroll()
+      cancelScrollRestore()
+    }
     setSession((draft) => {
       draft.mode = mode
-      draft.userHasScrolled = false
       // Write only what changes: a fresh `[]` invalidates the list's derive,
       // which then reads a window for a view the reader has not opened.
       if (draft.expandedIds.length > 0) draft.expandedIds = []
@@ -981,30 +1046,36 @@ export const createReader = (filter: () => EntriesFilter) => {
       draft.nextPageWanted = false
       draft.serverReadStatus = {}
       draft.serverStarred = {}
-      draft.navStarted = false
-      draft.listGen = bumpGen ? draft.listGen + 1 : 0
+      if (bumpGen) draft.listGen = draft.listGen + 1
     })
   }
 
   // A new view means a new list. Keyed on the URL filter (a string), not on the
   // projection's value: that would re-fire on every read and loop, because the
   // reset writes the projection's own inputs.
-  createEffect(viewKey, () => startFreshView(false))
+  const viewIdentity = createMemo(
+    () => ({ key: viewKey(), allowRecent: hasView(filter()) && !filter().search }),
+    { equals: (a, b) => a.key === b.key },
+  )
+  createEffect(viewIdentity, ({ key, allowRecent }) =>
+    startFreshView(false, false, key, allowRecent),
+  )
 
   /**
    * Put the pane back on the first row without pretending the reader scrolled.
    *
    * Every list reset ends here. The scroll pass only runs for a reader who has
-   * scrolled (`session.userHasScrolled`), so clearing that *before* the pane
-   * moves is what keeps a jump from marking rows read — including the clamp the
-   * browser performs when a list shrinks under a deep position.
+   * scrolled (`userHasScrolled`), so clearing that *before* the pane moves and
+   * recording the programmatic write keeps a jump from marking rows read.
    */
   const scrollListToTop = (): void => {
-    setSession((draft) => {
-      draft.userHasScrolled = false
-      draft.navStarted = false
-    })
-    scrollRoot()?.scrollTo({ top: 0 })
+    cancelScroll()
+    cancelScrollRestore()
+    clearScrollMemory()
+    userHasScrolled = false
+    cursorId = null
+    const container = scrollRoot()
+    if (container) setScrollTop(container, 0)
   }
 
   /**
@@ -1055,11 +1126,13 @@ export const createReader = (filter: () => EntriesFilter) => {
   }
 
   const setViewMode = (viewMode: 'expanded' | 'list'): void => {
-    setSession((draft) => {
-      draft.viewModeOverride = viewMode
-    })
     const feedId = currentFeedId()
-    if (!feedId) return
+    if (!feedId) {
+      setSession((draft) => {
+        draft.viewModeOverride = viewMode
+      })
+      return
+    }
     // Presentation only: the rows are the same ones, so the window stands.
     savePrefs(feedId, { viewMode }, 'save that preference')
   }
@@ -1350,6 +1423,10 @@ export const createReader = (filter: () => EntriesFilter) => {
     canAutoRead,
     moveAndRead,
     currentEntryId,
+    hasUserScrolled,
+    onUserScroll,
+    onManualJump,
+    activeCursorAnchor,
     markDisplayed,
     markableIds,
     keptUnreadCount,

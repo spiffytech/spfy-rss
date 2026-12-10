@@ -74,6 +74,7 @@ export const ReaderPage = () => {
       viewKey: r.viewKey,
       ensureEntry: r.ensureEntry,
       shouldRestore: () => r.session.mode !== 'recent',
+      currentAnchor: r.activeCursorAnchor,
     })
     // The drawer only exists on mobile; on desktop the sidebar is a column
     // that is always there, so the same gesture must not write the signal.
@@ -132,19 +133,28 @@ export const ReaderPage = () => {
   // seed them would be an untracked read, so the seed happens in the effect.
   let lastViewKey: string | undefined
   let lastGen: number | undefined
+  let lastRequestedMode: string | undefined
   let lastMode: string | undefined
   createEffect(
-    () => [r.viewKey(), r.session.listGen, r.page.mode] as const,
-    ([key, gen, mode]) => {
+    () => [r.viewKey(), r.session.listGen, r.page.requestedMode, r.page.mode] as const,
+    ([key, gen, requestedMode, mode]) => {
       if (lastViewKey === undefined) {
         lastViewKey = key
         lastGen = gen
+        lastRequestedMode = requestedMode
         lastMode = mode
         return
       }
-      if (key === lastViewKey && gen === lastGen && mode === lastMode) return
+      if (
+        key === lastViewKey &&
+        gen === lastGen &&
+        requestedMode === lastRequestedMode &&
+        mode === lastMode
+      )
+        return
       lastViewKey = key
       lastGen = gen
+      lastRequestedMode = requestedMode
       lastMode = mode
       r.scrollListToTop()
     },

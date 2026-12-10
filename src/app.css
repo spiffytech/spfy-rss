@@ -154,4 +154,22 @@
     @apply w-full min-h-11 px-3 flex items-center gap-x-2 text-left rounded-lg
       bg-gray-50 text-ink hover:bg-gray-100 active:bg-gray-200 cursor-pointer;
   }
+
+  /* List-view entry fold: pure CSS grid-rows transition so layout/collapse
+   * animation stays out of JS state and handles interruptions natively. */
+  .entry-fold {
+    display: grid;
+    grid-template-rows: 0fr;
+  }
+  .entry-fold[data-open='true'] {
+    grid-template-rows: 1fr;
+  }
+  .entry-fold-animate {
+    transition: grid-template-rows 150ms ease;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .entry-fold-animate {
+      transition: none;
+    }
+  }
 }

@@ -151,7 +151,10 @@ const cursorSchema = z
   .object({
     publishedAt: z.number(),
     id: z.string(),
-    bucket: z.union([z.literal(0), z.literal(1)]).optional(),
+    // The term count of a relaxed search's last row: present only on cursors
+    // that continue one. A number, so a counted ordering cannot be forged by
+    // a fractional value.
+    matched: z.number().int().positive().optional(),
   })
   .nullish()
   .transform((cursor) =>
@@ -159,7 +162,7 @@ const cursorSchema = z
       ? {
           publishedAt: epochMs(cursor.publishedAt),
           id: cursor.id as EntryId,
-          bucket: cursor.bucket,
+          ...(cursor.matched === undefined ? {} : { matched: cursor.matched }),
         }
       : null,
   )

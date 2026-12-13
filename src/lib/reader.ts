@@ -84,6 +84,9 @@ type ListState = {
   /** The mode the rows actually came from. "recent" can fall back to unread
    *  when nothing has been read, without looping the derive. */
   mode: ReadMode
+  /** The search matched nothing on all its words and fell back to any-word
+   *  ranking: the rows on screen are near matches, and the list says so. */
+  loose: boolean
 }
 
 export type ReaderSession = {
@@ -313,21 +316,24 @@ export const createReader = (filter: () => EntriesFilter) => {
    * A view read still on the wire, for the UI.
    *
    * Search is what needs it: a broad FTS match over a large feed takes seconds,
-   * and an empty list in that time reads as "no matches". The counter, not a
-   * boolean, because a reset and a paging fetch can overlap; `searching` narrows
-   * it to a search, so switching feeds does not flash a search spinner.
+   * and an empty list in that time reads as "no matches". Keyed by view, not one
+   * global counter: a read for the view you just left must not hold the spinner
+   * of the view you are on, and a promise that never settles — a read issued
+   * before the app was interactive leaves exactly that — would otherwise pin
+   * the search spinner on forever.
    */
-  let fetchesInFlight = 0
-  // Written from inside the page projection while a fetch is in flight.
-  const [fetching, setFetching] = createSignal(false, { ownedWrite: true })
+  const [inFlight, setInFlight] = createSignal<readonly string[]>([], { ownedWrite: true })
+  const fetching = (): boolean => inFlight().includes(viewKey())
   const trackFetch = async <T>(work: () => Promise<T>): Promise<T> => {
-    fetchesInFlight++
-    setFetching(true)
+    const key = untrack(() => viewKey())
+    setInFlight((keys) => [...keys, key])
     try {
       return await work()
     } finally {
-      fetchesInFlight--
-      if (fetchesInFlight === 0) setFetching(false)
+      setInFlight((keys) => {
+        const at = keys.indexOf(key)
+        return at < 0 ? keys : [...keys.slice(0, at), ...keys.slice(at + 1)]
+      })
     }
   }
 
@@ -357,6 +363,7 @@ export const createReader = (filter: () => EntriesFilter) => {
           draft.mode = 'unread'
           draft.entries = []
           draft.nextCursor = null
+          draft.loose = false
           return
         }
         // A different view, a re-read from the top, or a mode switch starts over.
@@ -367,6 +374,7 @@ export const createReader = (filter: () => EntriesFilter) => {
           draft.mode = mode
           draft.entries = []
           draft.nextCursor = null
+          draft.loose = false
         }
         // What the server answered for rows this session wrote. The derive never
         // re-reads them, so this is how it re-produces the write. Applied before
@@ -392,12 +400,14 @@ export const createReader = (filter: () => EntriesFilter) => {
             if (recent.entries.length > 0) {
               draft.entries = snapshot(recent.entries)
               draft.nextCursor = null
+              draft.loose = false
               draft.mode = 'recent'
               return
             }
             const first = await trackFetch(() => api.viewEntries(wire(filter()), null))
             draft.entries = snapshot(first.entries)
             draft.nextCursor = first.nextCursor
+            draft.loose = first.loose
             draft.mode = 'unread'
             return
           }
@@ -416,6 +426,7 @@ export const createReader = (filter: () => EntriesFilter) => {
           const first = await trackFetch(() => api.viewEntries(wire(filter()), null))
           draft.entries = snapshot(first.entries)
           draft.nextCursor = first.nextCursor
+          draft.loose = first.loose
         } else {
           while (count < wanted) {
             // Continue from the server's cursor, or — once it has run out — from
@@ -465,6 +476,7 @@ export const createReader = (filter: () => EntriesFilter) => {
       gen: 0,
       requestedMode: 'unread',
       mode: 'unread',
+      loose: false,
     },
   )
   /**

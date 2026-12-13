@@ -12,8 +12,17 @@
  * so it is returned as data and the view answers it with `NOT EXISTS MATCH`.
  */
 
+/**
+ * `fallback` is the relaxation rung: every term as its own prefix phrase, for
+ * when the AND'd query matches nothing because one remembered word is wrong.
+ * The view ORs those and ranks by how many of them a row matches — the same
+ * shape Elasticsearch calls `minimum_should_match` (all clauses required, then
+ * "at least one" when nothing satisfies the strict form).
+ */
 export type SearchQuery =
-  { kind: 'empty' } | { kind: 'terms'; match: string } | { kind: 'exclusions'; match: string }
+  | { kind: 'empty' }
+  | { kind: 'terms'; match: string; fallback: string[] }
+  | { kind: 'exclusions'; match: string }
 
 /** Strip FTS5 syntax characters from a bare term (it becomes a quoted term). */
 function sanitizeTerm(raw: string): string {
@@ -67,5 +76,9 @@ export function translateSearch(input: string, opts: { typeAhead?: boolean } = {
   return {
     kind: 'terms',
     match: negativePart === '' ? positivePart : `${positivePart} ${negativePart}`,
+    // Every positive term as a prefix phrase, in the order typed. Exclusion
+    // terms are not relaxed: the user asking for a word to be absent is not a
+    // guess to soften.
+    fallback: positives.map((term) => `${term}*`),
   }
 }

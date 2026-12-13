@@ -11,7 +11,7 @@ export const zodEntriesFilter = z.object({
   categoryId: z.string().optional(),
   starred: z.boolean().optional(),
   search: z.string().optional(),
-  /** Search scope: both buckets (old behavior) or unread-only. */
+  /** Search scope: both read states (old behavior) or unread-only. */
   searchStatus: z.enum(['all', 'unread']).optional(),
   /** Presentation only (from per-feed prefs at the client): show read items. */
   hideReadItems: z.boolean().optional(),

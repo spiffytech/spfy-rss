@@ -43,6 +43,13 @@ export const EntryList = () => {
 
   return (
     <div data-testid="entry-list" class="flex flex-col gap-y-1 px-2 md:px-0 pb-[100dvh]">
+      {/* A relaxed search makes a different promise about the rows below: say
+          so, instead of letting near matches read as matches. */}
+      <Show when={r.page.loose && r.entries().length > 0}>
+        <p class="text-gray-500 text-sm px-2 py-2" data-testid="search-loose" role="status">
+          No entry had all of those words. Showing the best matches for any of them.
+        </p>
+      </Show>
       <Show
         when={
           mounted() &&
@@ -54,7 +61,15 @@ export const EntryList = () => {
         <div class="text-gray-500 text-sm px-2 py-4">
           <Show
             when={r.searching()}
-            fallback={<p>{scopedSearch() ? `No matches in ${r.searchScope()}.` : 'No entries.'}</p>}
+            fallback={
+              <p>
+                {r.page.loose
+                  ? 'No entries matched any of those words.'
+                  : scopedSearch()
+                    ? `No matches in ${r.searchScope()}.`
+                    : 'No entries.'}
+              </p>
+            }
           >
             {/* An empty list while the query is still on the wire is not "no
                 matches" — say which one it is. */}

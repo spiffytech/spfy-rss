@@ -91,8 +91,13 @@ export type EntriesResult = {
   entries: EntrySummary[]
   /** Keyset cursor into (published_at, id); null = end of the view. */
   nextCursor: ViewCursor | null
+  /** The search matched no entry on all its words and fell back to any-word
+   *  ranking. The rows are near matches, not matches. */
+  loose: boolean
 }
 
-/** Keyset cursor into (published_at, id). `bucket` is present only for
- *  search views, whose ordering is unread-first (0 = unread, 1 = read). */
-export type ViewCursor = { publishedAt: EpochMs; id: EntryId; bucket?: 0 | 1 }
+/** Keyset cursor into (published_at, id). Two optional fields carry the ordering
+ *  a window was produced with, so a page continues in the same order:
+ *  `matched` is the term count of a relaxed search's last row. (A search cursor
+ *  once carried a read/unread `bucket`; that field is ignored.) */
+export type ViewCursor = { publishedAt: EpochMs; id: EntryId; matched?: number }

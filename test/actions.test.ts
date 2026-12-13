@@ -563,17 +563,15 @@ describe('reads', () => {
       viewEntries({}, { publishedAt: Date.now(), id: 'x' }, 10),
     )
     expect(Array.isArray(page.value.entries)).toBe(true)
-    const bucketed = await rpc({ user }, () =>
-      viewEntries({}, { publishedAt: Date.now(), id: 'x', bucket: 1 }, 10),
-    )
-    expect(Array.isArray(bucketed.value.entries)).toBe(true)
+    // A cursor from before the read/unread bucket was dropped still parses; the
+    // field is ignored, so it cannot move the page.
+    const legacyCursor = { publishedAt: Date.now(), id: 'x', bucket: 1 } as unknown as Parameters<
+      typeof viewEntries
+    >[1]
+    const legacy = await rpc({ user }, () => viewEntries({}, legacyCursor, 10))
+    expect(Array.isArray(legacy.value.entries)).toBe(true)
 
     expect(await status(rpc({ user }, () => viewEntries({}, { publishedAt: 1 }, 10)))).toBe(400)
-    expect(
-      await status(
-        rpc({ user }, () => viewEntries({}, { publishedAt: 1, id: 'x', bucket: 2 }, 10)),
-      ),
-    ).toBe(400)
   })
 
   test('viewEntries honours the filter and the limit', async () => {

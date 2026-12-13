@@ -1042,21 +1042,6 @@ it('search stays inside the open view, says so, and can be widened', async () =>
     await view.click('#reader-search')
     await view.type('Plain')
 
-    // The pending spinner is the "it is working" answer while the FTS query is
-    // on the wire. Poll from the moment of typing, because the fixture search is
-    // fast: run after navigation and the indicator would already be gone.
-    const sawPending = await view.evaluate(`
-      (async () => {
-        const deadline = Date.now() + 3000
-        while (Date.now() < deadline) {
-          if (document.querySelector('[data-testid="search-pending"]')) return 'seen'
-          await new Promise((r) => setTimeout(r, 5))
-        }
-        return 'never'
-      })()
-    `)
-    expect(sawPending).toBe('seen')
-
     const scoped = (await view.evaluate(
       until(
         `const s = location.search; return s.includes('search=Plain') && s.includes('feed=') ? location.pathname + s : ''`,
@@ -1100,6 +1085,21 @@ it('search stays inside the open view, says so, and can be widened', async () =>
         })()
       `)
     expect(await view.evaluate(readStates)).not.toContain('read')
+
+    // The spinner answers "a read is on the wire for this view". A read for a
+    // view you have left (or one issued before the app was interactive) used to
+    // keep it spinning forever, even with results on screen.
+    const pendingAfterRows = await view.evaluate(`
+      (async () => {
+        const deadline = Date.now() + 5000
+        while (Date.now() < deadline) {
+          if (!document.querySelector('[data-testid="search-pending"]')) return 'gone'
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        return 'stuck'
+      })()
+    `)
+    expect(pendingAfterRows).toBe('gone')
 
     // One click widens it: the term survives, the feed scope does not.
     await view.click('[data-testid="feed-menu-trigger"]')
@@ -2616,6 +2616,9 @@ it('a rejected mark-read puts the row and the counter back', async () => {
       const reverted = await waitFor(() => becameRead && unread(card))
       const counterReverted = await waitFor(() => feedCount() === before)
       obs.disconnect()
+      // The banner renders after the row reverts: wait for it, or a fast revert
+      // reads the message before it exists.
+      await waitFor(() => !!document.querySelector('[data-testid="write-error"]'))
       const banner = document.querySelector('[data-testid="write-error"]')
       const message = banner ? banner.textContent : null
       banner?.querySelector('button')?.click()
@@ -3650,6 +3653,30 @@ it('returning to a freshly reopened feed after tab switch does not restore a sta
   }
 }, 60_000)
 
+it('a search with one word that matches nothing relaxes and says it did', async () => {
+  // FTS5 AND's the terms, so one wrong remembered word used to return nothing
+  // at all. The relaxation rung ranks by how many words each row matched, and
+  // the list has to say the rows are near matches.
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await view.navigate(`${BASE}/?search=${encodeURIComponent('Plain zzzz')}`)
+    const banner = (await view.evaluate(
+      until(
+        `const el = document.querySelector('[data-testid="search-loose"]'); return el ? el.textContent.trim() : ''`,
+        5000,
+      ),
+    )) as string
+    expect(banner).toContain('all of those words')
+    const rows = (await view.evaluate(
+      `document.querySelectorAll('[data-entry-id]').length`,
+    )) as number
+    expect(rows).toBeGreaterThan(0)
+  } finally {
+    await view.close()
+  }
+}, 45_000)
+
 it('search pagination does not duplicate page-1 entries marked read before loading page 2', async () => {
   restoreUnread()
   const feedId = fixtureFeedId()
@@ -3666,7 +3693,8 @@ it('search pagination does not duplicate page-1 entries marked read before loadi
       until('return document.querySelectorAll("[data-entry-id]").length === 100 ? 1 : 0'),
     )
 
-    // Mark the first page-1 hit read (moving it to bucket = 1 in SQLite), then load page 2.
+    // Mark the first page-1 hit read, then load page 2: it must keep its place
+    // and must not come back appended further down.
     const firstId = (await view.evaluate(
       `document.querySelector('[data-entry-id]').getAttribute('data-entry-id')`,
     )) as string

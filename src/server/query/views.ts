@@ -45,20 +45,55 @@ const entryColumns = {
   >,
 } as const
 
-/** Read rows sort after unread ones — the search view's primary key. */
-const bucketOf = () => sql`CASE WHEN ${entries.readAt} IS NOT NULL THEN 1 ELSE 0 END`
-
 import type { ViewCursor } from '../../shared/types'
 export type { ViewCursor }
+
+/**
+ * The search half of a view's predicate, kept apart from the rest so the
+ * relaxation rung can replace it without rebuilding the filters around it.
+ */
+type SearchPlan =
+  | { kind: 'none' }
+  | { kind: 'terms'; clause: SQL; fallback: string[] }
+  | { kind: 'exclusions'; clause: SQL }
+
+function searchPlan(filter: EntriesFilter): SearchPlan {
+  if ((filter.search ?? '') === '') return { kind: 'none' }
+  const q = translateSearch(filter.search!, { typeAhead: true })
+  // Set membership, not a correlated probe: `rowid IN (subquery)` makes SQLite
+  // evaluate the MATCH once and test each row against that set. The correlated
+  // `EXISTS (... rowid = entries.rowid AND MATCH ...)` form ran the FTS query
+  // once per entry row — hundreds of ms per search on a large library.
+  //
+  // MATCH's left operand must be the FTS5 table's name (its hidden column) —
+  // an alias like `f MATCH` parses as a plain column reference and fails.
+  if (q.kind === 'terms') {
+    return {
+      kind: 'terms',
+      clause: sql`entries.rowid IN (SELECT entries_fts.rowid FROM entries_fts WHERE entries_fts MATCH ${q.match})`,
+      fallback: q.fallback,
+    }
+  }
+  if (q.kind === 'exclusions') {
+    // FTS rowids are never null, so NOT IN and NOT EXISTS agree here.
+    return {
+      kind: 'exclusions',
+      clause: sql`entries.rowid NOT IN (SELECT entries_fts.rowid FROM entries_fts WHERE entries_fts MATCH ${q.match})`,
+    }
+  }
+  return { kind: 'none' }
+}
 
 function visibilityConditions(
   userId: UserId,
   filter: EntriesFilter,
-): { where: SQL[]; order: SQL; bucketFirst: boolean } {
+): { where: SQL[]; order: SQL; newestFirst: boolean; search: SearchPlan } {
   const isSearch = (filter.search ?? '') !== ''
+  // Everything except the search clause: the strict page and the relaxed page
+  // share these filters, and only the search clause differs between them.
   const where: SQL[] = [eq(entries.userId, userId), isNull(entries.removedAt)]
 
-  // Search spans both buckets by default (the old app's search did); plain
+  // Search spans read and unread by default (the old app's search did); plain
   // views follow hideReadItems (default: unread only).
   const hideRead = isSearch
     ? filter.searchStatus === 'unread'
@@ -72,77 +107,138 @@ function visibilityConditions(
     )
   }
 
-  if (isSearch) {
-    const q = translateSearch(filter.search!, { typeAhead: true })
-    // Set membership, not a correlated probe: `rowid IN (subquery)` makes SQLite
-    // evaluate the MATCH once and test each row against that set. The correlated
-    // `EXISTS (... rowid = entries.rowid AND MATCH ...)` form ran the FTS query
-    // once per entry row — hundreds of ms per search on a large library.
-    //
-    // MATCH's left operand must be the FTS5 table's name (its hidden column) —
-    // an alias like `f MATCH` parses as a plain column reference and fails.
-    if (q.kind === 'terms') {
-      where.push(
-        sql`entries.rowid IN (SELECT entries_fts.rowid FROM entries_fts WHERE entries_fts MATCH ${q.match})`,
-      )
-    } else if (q.kind === 'exclusions') {
-      // FTS rowids are never null, so NOT IN and NOT EXISTS agree here.
-      where.push(
-        sql`entries.rowid NOT IN (SELECT entries_fts.rowid FROM entries_fts WHERE entries_fts MATCH ${q.match})`,
-      )
-    }
-  }
-
   // Search is always newest-first (plan); other views honor the sort pref.
+  //
+  // Search deliberately has no read/unread bucket. The old app's buckets came
+  // from Miniflux paginating each bucket separately, and here they sort every
+  // unread match above every read one, however old: a match you have already
+  // read — the usual reason to search — sank below unread rows from years ago.
+  // Searching for text from yesterday's tweet returned 2022 articles first.
   const newestFirst = isSearch || filter.sort === 'newest'
   const time = newestFirst ? desc(entries.publishedAt) : asc(entries.publishedAt)
   const tie = newestFirst ? desc(entries.id) : asc(entries.id)
-  // Search keeps the old app's unread-first buckets (its Miniflux cursor
-  // paginated per bucket, and unread matches are what a search is usually
-  // for). Within a bucket: newest first, exactly as before.
-  const order = isSearch ? sql`${bucketOf()} ASC, ${time}, ${tie}` : sql`${time}, ${tie}`
-  return { where, order, bucketFirst: isSearch }
+  // `newestFirst` comes back with the order so the cursor test cannot disagree
+  // with the ORDER BY it continues.
+  return { where, order: sql`${time}, ${tie}`, newestFirst, search: searchPlan(filter) }
 }
+
+/** The keyset test for one ordering: the pair (time, id), compared the way the
+ *  ORDER BY sorts it. */
+function cursorTest(cursor: ViewCursor, newestFirst: boolean): SQL {
+  return newestFirst
+    ? sql`(${entries.publishedAt} < ${cursor.publishedAt} OR (${entries.publishedAt} = ${cursor.publishedAt} AND ${entries.id} < ${cursor.id}))`
+    : sql`(${entries.publishedAt} > ${cursor.publishedAt} OR (${entries.publishedAt} = ${cursor.publishedAt} AND ${entries.id} > ${cursor.id}))`
+}
+
+/** A page of any view. `loose` says the search had to relax to "any term". */
+export type ViewPage = { entries: EntrySummary[]; nextCursor: ViewCursor | null; loose: boolean }
 
 export function queryView(
   db: Db,
   opts: { userId: UserId; filter: EntriesFilter; cursor?: ViewCursor | null; limit?: number },
-): { entries: EntrySummary[]; nextCursor: ViewCursor | null } {
-  const { where, order, bucketFirst } = visibilityConditions(opts.userId, opts.filter)
-  const newestFirst = (opts.filter.search ?? '') !== '' ? true : opts.filter.sort === 'newest'
+): ViewPage {
+  const { where, order, newestFirst, search } = visibilityConditions(opts.userId, opts.filter)
   const cursor = opts.cursor
-  if (cursor) {
-    // Keyset continuation on (published_at, id) — the same pair the ORDER BY
-    // uses, so equal timestamps can't skip or repeat rows at the seam.
-    where.push(
-      bucketFirst
-        ? sql`(${bucketOf()} > ${cursor.bucket ?? 0} OR (${bucketOf()} = ${cursor.bucket ?? 0} AND (${entries.publishedAt} < ${cursor.publishedAt} OR (${entries.publishedAt} = ${cursor.publishedAt} AND ${entries.id} < ${cursor.id}))))`
-        : newestFirst
-          ? sql`(${entries.publishedAt} < ${cursor.publishedAt} OR (${entries.publishedAt} = ${cursor.publishedAt} AND ${entries.id} < ${cursor.id}))`
-          : sql`(${entries.publishedAt} > ${cursor.publishedAt} OR (${entries.publishedAt} = ${cursor.publishedAt} AND ${entries.id} > ${cursor.id}))`,
-    )
-  }
   const limit = opts.limit ?? VIEW_PAGE_SIZE
+
+  // A loose page in progress: the strict clause is not what produced this
+  // window, so continuing it means running the relaxed query again.
+  if (cursor?.matched !== undefined) {
+    return loosePage(db, { ...opts, where, limit, cursor })
+  }
+
+  const strictWhere = search.kind === 'none' ? where : [...where, search.clause]
+  if (cursor) strictWhere.push(cursorTest(cursor, newestFirst))
   const rows = db
     .select(entryColumns)
     .from(entries)
     .innerJoin(feeds, eq(entries.feedId, feeds.id))
-    .where(and(...where))
+    .where(and(...strictWhere))
     .orderBy(order)
     .limit(limit + 1)
     .all()
 
+  // Nothing matched all the words. If the user typed several, assume one of
+  // them was wrong rather than that the entry is absent: Elasticsearch's
+  // minimum_should_match, in one step.
+  if (rows.length === 0 && search.kind === 'terms' && search.fallback.length > 1) {
+    return loosePage(db, { ...opts, where, limit, cursor: cursor ?? null })
+  }
+
   const page = rows.slice(0, limit)
   const last = page[page.length - 1]
   const nextCursor: ViewCursor | null =
-    rows.length > limit && last
-      ? {
-          publishedAt: last.publishedAt,
-          id: last.id,
-          ...(bucketFirst ? { bucket: (last.status === 'read' ? 1 : 0) as 0 | 1 } : {}),
-        }
+    rows.length > limit && last ? { publishedAt: last.publishedAt, id: last.id } : null
+  return { entries: page, nextCursor, loose: false }
+}
+
+/**
+ * The relaxation rung: OR the search's terms, rank by how many of them a row
+ * matches, then newest. A wrong keyword costs one term's worth of rank instead
+ * of the whole result set.
+ *
+ * Ordering is the integer match count, not bm25, so that paging works: bm25
+ * shifts as entries arrive (it reads collection statistics), and a cursor
+ * carrying a score would then skip or repeat rows mid-scroll. A count of
+ * matched terms is fixed for a fixed query.
+ */
+function loosePage(
+  db: Db,
+  opts: {
+    userId: UserId
+    filter: EntriesFilter
+    where: SQL[]
+    limit: number
+    cursor?: ViewCursor | null
+  },
+): ViewPage {
+  const q = translateSearch(opts.filter.search ?? '', { typeAhead: true })
+  const empty: ViewPage = { entries: [], nextCursor: null, loose: q.kind !== 'terms' }
+  if (q.kind !== 'terms' || q.fallback.length < 2) return empty
+
+  const termSets = q.fallback.map(
+    (term) => sql`SELECT rowid FROM entries_fts WHERE entries_fts MATCH ${term}`,
+  )
+  // One definition of an entry row, aliased for a hand-written SELECT: the
+  // drizzle builder would key the columns itself, raw SQL would not.
+  const columns = sql.join(
+    Object.entries(entryColumns).map(([name, expr]) => sql`${expr} AS ${sql.identifier(name)}`),
+    sql`, `,
+  )
+  const cursor = opts.cursor
+  const after =
+    cursor?.matched === undefined
+      ? sql``
+      : sql`AND (scored.matched < ${cursor.matched} OR (scored.matched = ${cursor.matched} AND (${entries.publishedAt} < ${cursor.publishedAt} OR (${entries.publishedAt} = ${cursor.publishedAt} AND ${entries.id} < ${cursor.id}))))`
+
+  const rows = db.all<EntrySummary & { matched: number }>(sql`
+    WITH hits(rowid) AS (${sql.join(termSets, sql` UNION ALL `)}),
+         scored AS (SELECT rowid, count(*) AS matched FROM hits GROUP BY rowid)
+    SELECT ${columns}, scored.matched AS matched
+    FROM scored
+    JOIN ${entries} ON entries.rowid = scored.rowid
+    JOIN ${feeds} ON ${feeds.id} = ${entries.feedId}
+    WHERE ${sql.join(opts.where, sql` AND `)} ${after}
+    ORDER BY scored.matched DESC, ${entries.publishedAt} DESC, ${entries.id} DESC
+    LIMIT ${opts.limit + 1}
+  `)
+
+  const page = rows.slice(0, opts.limit)
+  const last = page[page.length - 1]
+  const nextCursor: ViewCursor | null =
+    rows.length > opts.limit && last
+      ? { publishedAt: last.publishedAt, id: last.id, matched: last.matched }
       : null
-  return { entries: page, nextCursor }
+  return {
+    // Raw SQL hands back the driver's value, not the column's: `starred` is an
+    // integer here and a boolean everywhere else.
+    entries: page.map(({ matched: _matched, ...row }) => ({
+      ...row,
+      starred: Boolean(row.starred),
+    })),
+    nextCursor,
+    loose: true,
+  }
 }
 
 /**

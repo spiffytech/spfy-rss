@@ -332,8 +332,8 @@ export const FeedMenu = () => {
           {/* Every setting in one group, each reading as name: value, laid out
                   in the same two-up grid as the commands below. Sort, auto-read
                   and read-items are omitted while a search is active: search is
-                  always newest-first across both read buckets and never
-                  auto-reads on scroll, so those rows would contradict the list. */}
+                  always newest-first and never auto-reads on scroll, so those
+                  rows would contradict the list. */}
           <div class="p-2 grid grid-cols-2 gap-1 border-b border-line">
             <button type="button" class="menu-row" onClick={onViewMode}>
               View: {viewMode()}

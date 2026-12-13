@@ -36,7 +36,20 @@ type Fixture = {
   feedA: FeedId
   feedB: FeedId
   stubId: EntryId
+  /** Insert one entry through the fixture's column set. */
+  addEntry: (id: EntryId, feedId: FeedId, over: EntryFixture) => void
 }
+
+type EntryFixture = Partial<{
+  title: string
+  content: string
+  status: string
+  readAt: number
+  starred: number
+  author: string
+  tags: string
+  publishedAt: number
+}>
 
 function setup(): Fixture {
   const handle = openDatabase(':memory:')
@@ -63,19 +76,7 @@ function setup(): Fixture {
     [feedB, userId, catId, 'Feed B', 'https://b.example/feed', NOW],
   )
 
-  const add = (
-    id: EntryId,
-    feedId: FeedId,
-    over: Partial<{
-      title: string
-      content: string
-      status: string
-      readAt: number
-      starred: number
-      author: string
-      tags: string
-    }>,
-  ) => {
+  const add = (id: EntryId, feedId: FeedId, over: EntryFixture) => {
     const status = over.status ?? 'unread'
     const readAt = over.readAt ?? (status === 'read' ? NOW : null)
     handle.sqlite.run(
@@ -88,7 +89,7 @@ function setup(): Fixture {
         `h-${id}`,
         over.title ?? 'Title',
         over.content ?? '<p>body</p>',
-        NOW,
+        over.publishedAt ?? NOW,
         NOW,
         NOW,
         readAt,
@@ -116,7 +117,7 @@ function setup(): Fixture {
 
   // the fixture inserts bypass the app-maintained write path — index explicitly
   rebuildEntrySearch(handle.sqlite)
-  return { handle, userId, categoryId: catId, feedA, feedB, stubId }
+  return { handle, userId, categoryId: catId, feedA, feedB, stubId, addEntry: add }
 }
 
 test('default view: unread only, soft-deleted rows absent', () => {
@@ -254,25 +255,113 @@ test('search spans read and unread by default; toggle narrows to unread', () => 
   expect(unread.map((r) => r.title)).toEqual(['alpha launch'])
 })
 
-test('search lists unread matches first, newest-first within each bucket', () => {
-  const { handle, userId } = setup()
-  const rows = view(handle.db, { userId, filter: { search: 'alpha' } })
-  expect(rows.map((r) => r.status)).toEqual(['unread', 'read'])
-  expect(rows.map((r) => r.title)).toEqual(['alpha launch', 'beta reveal'])
+test('search orders by date across read state, never unread-first', () => {
+  const { handle, userId, feedA, addEntry } = setup()
+  // The bug: a match you have already read dropped below every unread match,
+  // however old. Yesterday's read tweet sorted under 2022 articles.
+  addEntry(newEntryId(epochMs(NOW + 20)), feedA, {
+    title: 'ancient unread mention',
+    content: '<p>zephyr</p>',
+    publishedAt: NOW - 10 * 86_400_000,
+  })
+  addEntry(newEntryId(epochMs(NOW + 21)), feedA, {
+    title: 'yesterday, already read',
+    content: '<p>zephyr</p>',
+    status: 'read',
+    publishedAt: NOW - 86_400_000,
+  })
+  rebuildEntrySearch(handle.sqlite)
+
+  const rows = view(handle.db, { userId, filter: { search: 'zephyr' } })
+  expect(rows.map((r) => r.title)).toEqual(['yesterday, already read', 'ancient unread mention'])
+  expect(rows.map((r) => r.status)).toEqual(['read', 'unread'])
 })
 
-test('search pages across the unread/read boundary with no skips or repeats', () => {
+test('search: a wrong word relaxes to any-word ranking instead of nothing', () => {
+  const { handle, userId, feedA, addEntry } = setup()
+  // Neither row has all three words, so the strict query finds nothing.
+  addEntry(newEntryId(epochMs(NOW + 30)), feedA, {
+    title: 'omega sigma',
+    content: '<p>both remembered words</p>',
+    publishedAt: NOW - 1000,
+  })
+  addEntry(newEntryId(epochMs(NOW + 31)), feedA, {
+    title: 'omega alone',
+    content: '<p>one remembered word</p>',
+    publishedAt: NOW - 500,
+  })
+  rebuildEntrySearch(handle.sqlite)
+
+  const result = queryView(handle.db, { userId, filter: { search: 'omega sigma banana' } })
+  expect(result.loose).toBe(true)
+  // The row matching more words wins, even though the other one is newer.
+  expect(result.entries.map((r) => r.title)).toEqual(['omega sigma', 'omega alone'])
+  // A hand-written SELECT produces the same row shape as the query builder.
+  const strict = queryView(handle.db, { userId, filter: { search: 'omega' } })
+  expect(Object.keys(result.entries[0]!).sort()).toEqual(Object.keys(strict.entries[0]!).sort())
+  expect(result.entries[0]).toMatchObject({
+    feedTitle: 'Feed A',
+    status: 'unread',
+    content: '<p>both remembered words</p>',
+    starred: false,
+  })
+})
+
+test('relaxed results page by matched-term count, then date', () => {
+  const { handle, userId, feedA, addEntry } = setup()
+  addEntry(newEntryId(epochMs(NOW + 32)), feedA, {
+    title: 'omega sigma',
+    content: '<p>both</p>',
+    publishedAt: NOW - 1000,
+  })
+  addEntry(newEntryId(epochMs(NOW + 33)), feedA, {
+    title: 'omega alone',
+    content: '<p>one</p>',
+    publishedAt: NOW - 500,
+  })
+  rebuildEntrySearch(handle.sqlite)
+
+  const filter = { search: 'omega sigma banana' }
+  const page1 = queryView(handle.db, { userId, filter, limit: 1 })
+  expect(page1.entries.map((r) => r.title)).toEqual(['omega sigma'])
+  expect(page1.nextCursor).toMatchObject({ matched: 2 })
+  const page2 = queryView(handle.db, {
+    userId,
+    filter,
+    limit: 1,
+    cursor: page1.nextCursor,
+  })
+  expect(page2.loose).toBe(true)
+  expect(page2.entries.map((r) => r.title)).toEqual(['omega alone'])
+  expect(page2.nextCursor).toBeNull()
+})
+
+test('one wrong word alone, or an exact search, never relaxes', () => {
+  const { handle, userId } = setup()
+  // A single term has nothing to relax to: the strict query is the loose one.
+  expect(queryView(handle.db, { userId, filter: { search: 'banana' } })).toEqual({
+    entries: [],
+    nextCursor: null,
+    loose: false,
+  })
+  const exact = queryView(handle.db, { userId, filter: { search: 'alpha' } })
+  expect(exact.loose).toBe(false)
+  expect(exact.entries.map((r) => r.title).sort()).toEqual(['alpha launch', 'beta reveal'])
+})
+
+test('search pages by date with no skips or repeats across the read state seam', () => {
   const { handle, userId } = setup()
   const page1 = queryView(handle.db, { userId, filter: { search: 'alpha' }, limit: 1 })
-  expect(page1.entries.map((r) => r.title)).toEqual(['alpha launch'])
-  expect(page1.nextCursor?.bucket).toBe(0)
+  expect(page1.entries.map((r) => r.title)).toEqual(['beta reveal'])
+  expect(page1.nextCursor).not.toBeNull()
+  expect(page1.nextCursor).toEqual({ publishedAt: expect.any(Number), id: expect.any(String) })
   const page2 = queryView(handle.db, {
     userId,
     filter: { search: 'alpha' },
     limit: 1,
     cursor: page1.nextCursor,
   })
-  expect(page2.entries.map((r) => r.title)).toEqual(['beta reveal'])
+  expect(page2.entries.map((r) => r.title)).toEqual(['alpha launch'])
   expect(page2.nextCursor).toBeNull()
 })
 

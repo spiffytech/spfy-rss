@@ -522,10 +522,8 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
           })(),
           titleImg: !!document.querySelector('.msubject img'),
           titleXss: !!window.__titleXss,
-          // Tags are chips of plain text; the overflow is a count, not a chip.
-          tagChips: [...document.querySelectorAll('[data-testid="entry-tags"] li')].map(
-            (li) => li.textContent,
-          ),
+          // Tags sit on the byline as plain text; the overflow is a count.
+          tagText: document.querySelector('[data-testid="entry-tags"]')?.textContent ?? null,
           tagImg: !!document.querySelector('[data-testid="entry-tags"] img'),
           tagXss: !!window.__tagXss,
           linkHref: link ? link.getAttribute('href') : null,
@@ -598,7 +596,7 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
       titleText: string | null
       titleImg: boolean
       titleXss: boolean
-      tagChips: (string | null)[]
+      tagText: string | null
       tagImg: boolean
       tagXss: boolean
       linkHref: string | null
@@ -714,15 +712,11 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
     expect(report.titleText).toContain('<img src=x onerror=')
     expect(report.titleImg).toBe(false)
     expect(report.titleXss).toBe(false)
-    // Tags: the feed's own words, as text. A hostile one creates nothing, and
-    // the fifth becomes "+1" rather than a fifth chip.
-    expect(report.tagChips).toEqual([
-      'notes',
-      'link',
-      'book',
-      '<img src=x onerror="window.__tagXss=1">',
-      '+1',
-    ])
+    // Tags: the feed's own words, inline on the byline as text. A hostile one
+    // creates nothing, and the fifth becomes a count instead of a fifth label.
+    expect(report.tagText).toBe(
+      'notes, link, book, <img src=x onerror="window.__tagXss=1"> +1',
+    )
     expect(report.tagImg).toBe(false)
     expect(report.tagXss).toBe(false)
     expect(report.linkHref).toBe('https://example.com/relative') // relative → absolute against feed base

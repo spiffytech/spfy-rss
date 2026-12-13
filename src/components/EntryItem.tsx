@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal } from 'solid-js'
+import { For, Show, createEffect, createSignal } from 'solid-js'
 
 import type { EntrySummary } from '../shared/types'
 import { READING_TIME_DISPLAY_MIN } from '../shared/prefs'
@@ -8,6 +8,13 @@ import { safeUrlProtocol } from '../lib/display/policy'
 import { sinkEntryContent, transformEntryContent } from '../lib/display/render'
 import { formatVideoDuration } from '../lib/display/youtube'
 import { useReader } from '../lib/reader-context'
+
+/**
+ * Tags shown inline before the rest collapse into a count. Feeds that use a
+ * category as a post kind ship one; tag-heavy blogs can ship a dozen, and a
+ * row is a scanning surface, not a tag cloud.
+ */
+const TAG_CHIPS = 4
 
 /**
  * One entry card. Structure and classes come verbatim from the pre-port reader;
@@ -248,6 +255,32 @@ export const EntryItem = (props: {
             {props.entry.readingTime} min read
           </Show>
         </div>
+
+        {/* The feed's own labels (RSS `<category>`, Atom `term`). Untrusted
+            strings, so they render as text and lead nowhere: a tag is a label
+            here, not a link into a filtered view. */}
+        <Show when={props.entry.tags.length > 0}>
+          <ul class="flex flex-wrap items-center gap-1 mt-1.5" data-testid="entry-tags">
+            <For each={props.entry.tags.slice(0, TAG_CHIPS)}>
+              {(tag) => (
+                <li
+                  class="rounded bg-black/5 px-1.5 py-0.5 text-[0.6875rem] leading-tight text-gray-600 max-w-40 truncate"
+                  title={tag}
+                >
+                  {tag}
+                </li>
+              )}
+            </For>
+            <Show when={props.entry.tags.length > TAG_CHIPS}>
+              <li
+                class="px-0.5 text-[0.6875rem] text-gray-500"
+                title={props.entry.tags.slice(TAG_CHIPS).join(', ')}
+              >
+                +{props.entry.tags.length - TAG_CHIPS}
+              </li>
+            </Show>
+          </ul>
+        </Show>
 
         <div
           class={['entry-fold', { 'entry-fold-animate': animateFold() }]}

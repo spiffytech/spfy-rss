@@ -31,6 +31,7 @@ const entryColumns = {
   title: entries.title,
   url: entries.url,
   author: entries.author,
+  tags: entries.tags,
   publishedAt: entries.publishedAt,
   // The wire shape keeps `status`; the DB stores one nullable read timestamp.
   status: sql<
@@ -231,10 +232,12 @@ function loosePage(
       : null
   return {
     // Raw SQL hands back the driver's value, not the column's: `starred` is an
-    // integer here and a boolean everywhere else.
+    // integer here, and a json-mode column arrives as the text it was stored
+    // as, so both are put back into the shape the rest of the app expects.
     entries: page.map(({ matched: _matched, ...row }) => ({
       ...row,
       starred: Boolean(row.starred),
+      tags: Array.isArray(row.tags) ? row.tags : JSON.parse(String(row.tags ?? '[]')),
     })),
     nextCursor,
     loose: true,

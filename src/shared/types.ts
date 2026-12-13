@@ -13,6 +13,10 @@ export type EntrySummary = {
   title: string
   url: string | null
   author: string | null
+  /** The feed's own labels: RSS `<category>`, or Atom's `term`. Some feeds use
+   *  one as a post kind ("notes", "link"), others as a real tag. Already parsed
+   *  from the entry's JSON column, so the client only renders it. */
+  tags: string[]
   publishedAt: EpochMs
   status: EntryStatus
   starred: boolean

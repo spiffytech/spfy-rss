@@ -109,10 +109,19 @@ beforeAll(async () => {
   // A hostile TITLE, not just hostile content: titles are rendered as text, so
   // nothing here may become markup or execute. (TITLE-XSS-MARKER locates it.)
   const HOSTILE_TITLE = '<img src=x onerror="window.__titleXss=1"> TITLE-XSS-MARKER'
+  // Tags are feed text too. One is markup, and five of them overflow the chip
+  // row (TAG_CHIPS = 4), so the fifth becomes a count.
+  const HOSTILE_TAGS = JSON.stringify([
+    'notes',
+    'link',
+    'book',
+    '<img src=x onerror="window.__tagXss=1">',
+    'spare',
+  ])
   handle.sqlite.run(
-    `INSERT INTO entries (id, user_id, feed_id, hash, title, url, content, published_at, created_at, changed_at)
-     VALUES (?, ?, ?, 'h1', ?, 'https://xkcd.com/927/', ?, ?, ?, ?)`,
-    [newEntryId(now), userId, feedId, HOSTILE_TITLE, HOSTILE_HTML, now, now, now],
+    `INSERT INTO entries (id, user_id, feed_id, hash, title, url, content, tags, published_at, created_at, changed_at)
+     VALUES (?, ?, ?, 'h1', ?, 'https://xkcd.com/927/', ?, ?, ?, ?, ?)`,
+    [newEntryId(now), userId, feedId, HOSTILE_TITLE, HOSTILE_HTML, HOSTILE_TAGS, now, now, now],
   )
   // A window's worth of plain rows (VIEW_PAGE_SIZE = 100) so the sentinel has a
   // second page to pull and auto-read has entries to scroll past.
@@ -513,6 +522,12 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
           })(),
           titleImg: !!document.querySelector('.msubject img'),
           titleXss: !!window.__titleXss,
+          // Tags are chips of plain text; the overflow is a count, not a chip.
+          tagChips: [...document.querySelectorAll('[data-testid="entry-tags"] li')].map(
+            (li) => li.textContent,
+          ),
+          tagImg: !!document.querySelector('[data-testid="entry-tags"] img'),
+          tagXss: !!window.__tagXss,
           linkHref: link ? link.getAttribute('href') : null,
           linkRel: link ? link.getAttribute('rel') : null,
           linkTarget: link ? link.getAttribute('target') : null,
@@ -583,6 +598,9 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
       titleText: string | null
       titleImg: boolean
       titleXss: boolean
+      tagChips: (string | null)[]
+      tagImg: boolean
+      tagXss: boolean
       linkHref: string | null
       linkRel: string | null
       linkTarget: string | null
@@ -696,6 +714,17 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
     expect(report.titleText).toContain('<img src=x onerror=')
     expect(report.titleImg).toBe(false)
     expect(report.titleXss).toBe(false)
+    // Tags: the feed's own words, as text. A hostile one creates nothing, and
+    // the fifth becomes "+1" rather than a fifth chip.
+    expect(report.tagChips).toEqual([
+      'notes',
+      'link',
+      'book',
+      '<img src=x onerror="window.__tagXss=1">',
+      '+1',
+    ])
+    expect(report.tagImg).toBe(false)
+    expect(report.tagXss).toBe(false)
     expect(report.linkHref).toBe('https://example.com/relative') // relative → absolute against feed base
     expect(report.linkRel).toBe('noopener noreferrer')
     expect(report.linkTarget).toBe('_blank')

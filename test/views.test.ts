@@ -307,6 +307,29 @@ test('search: a wrong word relaxes to any-word ranking instead of nothing', () =
   })
 })
 
+test('tags reach the row as an array, on both query paths', () => {
+  const { handle, userId, feedA, addEntry } = setup()
+  addEntry(newEntryId(epochMs(NOW + 34)), feedA, {
+    title: 'omega tagged',
+    content: '<p>body</p>',
+    tags: '["notes","link"]',
+  })
+  rebuildEntrySearch(handle.sqlite)
+
+  // The query builder maps the json column.
+  const strict = view(handle.db, { userId, filter: { search: 'omega' } })
+  expect(strict[0]!.tags).toEqual(['notes', 'link'])
+  // The relaxed search is hand-written SQL, which hands back the stored text.
+  const relaxed = queryView(handle.db, { userId, filter: { search: 'omega banana' } })
+  expect(relaxed.loose).toBe(true)
+  expect(relaxed.entries[0]!.tags).toEqual(['notes', 'link'])
+  // No tags is an empty list, never null.
+  expect(view(handle.db, { userId, filter: { search: 'alpha' } }).map((r) => r.tags)).toEqual([
+    [],
+    [],
+  ])
+})
+
 test('relaxed results page by matched-term count, then date', () => {
   const { handle, userId, feedA, addEntry } = setup()
   addEntry(newEntryId(epochMs(NOW + 32)), feedA, {

@@ -46,6 +46,8 @@ const HOSTILE_HTML = [
   '<video class="video clip" title="Clip" lang="en" dir="ltr" data-evil="x" src="/movie.mp4" poster="/poster.jpg" controls width="640" height="360"></video>',
   '<audio class="audio" src="/audio.mp3" controls></audio>',
   '<picture><source class="srcset" srcset="/small.png 1x, https://cdn.example/large.png 2x, javascript:alert(4) 3x"></picture>',
+  // Substack-shaped srcset: commas inside the URL are not separators.
+  '<picture><source class="comma-srcset" type="image/webp" srcset="https://substackcdn.com/image/fetch/$s_!5FDb!,w_424,c_limit,f_webp,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fx.png 424w, https://substackcdn.com/image/fetch/$s_!5FDb!,w_848,c_limit,f_webp,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fx.png 848w"><img src="https://substackcdn.com/image/fetch/$s_!5FDb!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fx.png"></picture>',
   '<blockquote class="quote" cite="/source"><p>Quote</p></blockquote>',
   '<img class="eager" src="/eager.png" loading="eager">',
   '<img class="blank-title" src="/blank-title.png" title="">',
@@ -535,6 +537,7 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
           videoControls: content?.querySelector('.video')?.hasAttribute('controls') ?? false,
           audioSrc: content?.querySelector('.audio')?.getAttribute('src') ?? null,
           sourceSrcset: content?.querySelector('.srcset')?.getAttribute('srcset') ?? null,
+          commaSrcset: content?.querySelector('.comma-srcset')?.getAttribute('srcset') ?? null,
           quoteCite: content?.querySelector('.quote')?.getAttribute('cite') ?? null,
           videoClass: content?.querySelector('.video')?.getAttribute('class') ?? null,
           videoTitle: content?.querySelector('.video')?.getAttribute('title') ?? null,
@@ -608,6 +611,7 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
       videoControls: boolean
       audioSrc: string | null
       sourceSrcset: string | null
+      commaSrcset: string | null
       quoteCite: string | null
       videoClass: string | null
       videoTitle: string | null
@@ -729,6 +733,9 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
     expect(report.audioSrc).toBe('https://example.com/audio.mp3')
     expect(report.sourceSrcset).toBe(
       'https://example.com/small.png 1x, https://cdn.example/large.png 2x',
+    )
+    expect(report.commaSrcset).toBe(
+      'https://substackcdn.com/image/fetch/$s_!5FDb!,w_424,c_limit,f_webp,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fx.png 424w, https://substackcdn.com/image/fetch/$s_!5FDb!,w_848,c_limit,f_webp,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fx.png 848w',
     )
     expect(report.quoteCite).toBe('https://example.com/source')
     expect(report.videoClass).toBe('video clip')

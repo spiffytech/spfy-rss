@@ -16,11 +16,11 @@ import DOMPurify from 'dompurify'
 import {
   allowedAttributesFor,
   POLICY,
-  safeUrlProtocol,
   toDomPurifyConfig,
   toSanitizerConfig,
 } from './policy'
 import { usesAddImageTitle } from './rewrites'
+import { resolveSafeUrl, resolveSrcset } from './urls'
 import { formatVideoDuration, parseVideoTimeLabel, parseYouTubeUrl } from './youtube'
 
 /**
@@ -39,37 +39,13 @@ function resolveOrDrop(element: Element, attr: string, feedBaseUrl: string): voi
     element.removeAttribute(attr)
     return
   }
-  if (attr === 'srcset') {
-    // Keep the candidate list, resolve each URL; drop unsafe candidates.
-    const resolved = trimmed
-      .split(',')
-      .map((candidate) => {
-        const parts = candidate.trim().split(/\s+/)
-        const url = resolveUrl(parts[0] ?? '', feedBaseUrl)
-        return safeUrlProtocol(url) ? [url, ...parts.slice(1)].join(' ') : null
-      })
-      .filter((c): c is string => c !== null)
-    if (resolved.length === 0) element.removeAttribute(attr)
-    else element.setAttribute(attr, resolved.join(', '))
-    return
-  }
-  // Resolve first (relative URLs are only meaningful against the feed base),
-  // THEN gate the absolute result's protocol.
-  const resolved = resolveUrl(trimmed, feedBaseUrl)
-  if (!safeUrlProtocol(resolved)) {
+  const resolved =
+    attr === 'srcset' ? resolveSrcset(trimmed, feedBaseUrl) : resolveSafeUrl(trimmed, feedBaseUrl)
+  if (resolved === null) {
     element.removeAttribute(attr)
     return
   }
   element.setAttribute(attr, resolved)
-}
-
-function resolveUrl(raw: string, feedBaseUrl: string): string {
-  if (raw.startsWith('#')) return raw
-  try {
-    return new URL(raw, feedBaseUrl).toString()
-  } catch {
-    return raw
-  }
 }
 
 /** Miniflux's add_image_title replacement markup: the image (src + alt only,

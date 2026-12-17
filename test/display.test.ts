@@ -9,12 +9,41 @@ import {
   toSanitizerConfig,
 } from '../src/lib/display/policy'
 import { usesAddImageTitle } from '../src/lib/display/rewrites'
+import { resolveSafeUrl, resolveSrcset } from '../src/lib/display/urls'
 import {
   formatVideoDuration,
   parseVideoTimeLabel,
   parseYouTubeUrl,
   youTubeTimeFromContent,
 } from '../src/lib/display/youtube'
+
+const FEED_BASE = 'https://example.com/feed'
+
+test('srcset parsing keeps commas inside URLs and drops unsafe candidates', () => {
+  const substack =
+    'https://substackcdn.com/image/fetch/$s_!5FDb!,w_424,c_limit,f_webp,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fx.png 424w, https://substackcdn.com/image/fetch/$s_!5FDb!,w_848,c_limit,f_auto,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fx.png 848w'
+  expect(resolveSrcset(substack, FEED_BASE)).toBe(substack)
+
+  expect(
+    resolveSrcset('/small.png 1x, https://cdn.example/large.png 2x, javascript:alert(4) 3x', FEED_BASE),
+  ).toBe('https://example.com/small.png 1x, https://cdn.example/large.png 2x')
+})
+
+test('srcset handles comma-separated candidates, whitespace, and empties', () => {
+  expect(resolveSrcset('/a.png, /b.png 2x', FEED_BASE)).toBe(
+    'https://example.com/a.png, https://example.com/b.png 2x',
+  )
+  expect(resolveSrcset('  /small.png   1x  ', FEED_BASE)).toBe('https://example.com/small.png 1x')
+  expect(resolveSrcset('javascript:alert(1), data:image/svg+xml,<svg/>', FEED_BASE)).toBeNull()
+  expect(resolveSrcset(' , , ', FEED_BASE)).toBeNull()
+})
+
+test('single URL resolution gates protocols after base resolution', () => {
+  expect(resolveSafeUrl('/a,b', FEED_BASE)).toBe('https://example.com/a,b')
+  expect(resolveSafeUrl('#frag', FEED_BASE)).toBe('#frag')
+  expect(resolveSafeUrl('javascript:alert(1)', FEED_BASE)).toBeNull()
+  expect(resolveSafeUrl('http://[', FEED_BASE)).toBe('http://[')
+})
 
 test('YouTube URL shapes all resolve to one embed', () => {
   for (const url of [

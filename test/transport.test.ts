@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 
 import { fetchFeed } from '../src/server/fetch/transport'
+import { setAllowedOrigins } from './allow-origin'
 
 let server: ReturnType<typeof Bun.serve>
 let base: string
+let restoreOrigins: () => void
 
 beforeEach(() => {
   server = Bun.serve({
@@ -41,9 +43,11 @@ beforeEach(() => {
     },
   })
   base = `http://localhost:${server.port}`
+  restoreOrigins = setAllowedOrigins(base)
 })
 
 afterEach(() => {
+  restoreOrigins()
   server.stop(true)
 })
 

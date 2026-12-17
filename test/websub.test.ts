@@ -16,6 +16,7 @@ import {
   verifySignature,
 } from '../src/server/websub'
 import { epochMs, newCategoryId, newFeedId, newUserId, type FeedId } from '../src/shared/ids'
+import { setAllowedOrigins } from './allow-origin'
 
 const NOW = 1_750_000_000_000
 const DAY = 86_400_000
@@ -55,11 +56,13 @@ const bytes = (text: string) => new TextEncoder().encode(text)
 const realFetch = globalThis.fetch
 let fetchCalls: { url: string; body: string }[] = []
 let hubAnswers = true
+let restoreOrigins: () => void = () => {}
 
 beforeEach(() => {
   fetchCalls = []
   hubAnswers = true
   process.env.READER_PUBLIC_URL = 'https://reader.example'
+  restoreOrigins = setAllowedOrigins('https://localhost:1, http://localhost:1')
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input)
     const body = init?.body ? String(init.body) : ''
@@ -69,6 +72,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  restoreOrigins()
   globalThis.fetch = realFetch
   delete process.env.READER_PUBLIC_URL
 })

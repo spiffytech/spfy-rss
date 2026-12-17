@@ -6,9 +6,11 @@ import { categories, entries, feeds, users } from '../src/server/db/schema'
 import { discoverAlternateFeeds } from '../src/server/fetch/discover'
 import { editFeed, normalizeFeedUrl, subscribe } from '../src/server/fetch/subscribe'
 import { epochMs, newUserId, type UserId } from '../src/shared/ids'
+import { setAllowedOrigins } from './allow-origin'
 
 let server: ReturnType<typeof Bun.serve>
 let base: string
+let restoreOrigins: () => void
 
 const rss = (title: string, item: string, extra = '') => `<?xml version="1.0"?>
 <rss version="2.0"><channel><title>${title}</title><link>${base}/</link><description>d</description>${extra}
@@ -49,9 +51,11 @@ beforeEach(() => {
     },
   })
   base = `http://localhost:${server.port}`
+  restoreOrigins = setAllowedOrigins(base)
 })
 
 afterEach(() => {
+  restoreOrigins()
   server.stop(true)
 })
 

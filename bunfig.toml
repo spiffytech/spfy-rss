@@ -1,6 +1,5 @@
 [test]
-# Test-only environment (SESSION_SECRET, the private-fetch escape hatch for the
-# local server fixtures). See test/preload.ts.
+# Test-only environment (SESSION_SECRET). See test/preload.ts.
 preload = ['./test/preload.ts']
 
 [fmt]

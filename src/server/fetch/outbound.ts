@@ -13,8 +13,10 @@
  *    checked again: a public first hop that 302s to `http://127.0.0.1:5432` is
  *    the usual bypass.
  *
- * `READER_ALLOW_PRIVATE_FETCH=1` turns the address rule off, for an operator who
- * deliberately polls an inside-the-network feed. The scheme rule stays.
+ * `READER_ALLOW_PRIVATE_ORIGINS` is the only exception: a comma-separated list
+ * of exact origins (`scheme://host[:port]`, e.g. an inside-the-network feed) whose
+ * URLs skip the address check. Every other URL and every redirect hop still
+ * must resolve to public addresses; the scheme rule always applies.
  *
  * Resolving before fetching leaves a DNS-rebinding window: a name that answers
  * public here and private at connect time. Closing it needs connection pinning,
@@ -23,7 +25,23 @@
  */
 import { lookup } from 'node:dns/promises'
 
-import { addressPolicy, isAddressLiteral, isFetchableAddress } from '../ip'
+import { isAddressLiteral, isPublicAddress } from '../ip'
+
+/** Origins the operator explicitly allows to resolve to private addresses. */
+const allowedPrivateOrigins = (): Set<string> => {
+  const origins = new Set<string>()
+  for (const entry of (process.env.READER_ALLOW_PRIVATE_ORIGINS ?? '').split(',')) {
+    const trimmed = entry.trim()
+    if (trimmed === '') continue
+    try {
+      const url = new URL(trimmed)
+      if (url.protocol === 'http:' || url.protocol === 'https:') origins.add(url.origin)
+    } catch {
+      // Not an origin: ignore it rather than widening the exception.
+    }
+  }
+  return origins
+}
 
 /** Why this URL must not be fetched, or null when it may be. */
 export async function blockedUrlReason(rawUrl: string): Promise<string | null> {
@@ -36,16 +54,15 @@ export async function blockedUrlReason(rawUrl: string): Promise<string | null> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:')
     return `scheme ${url.protocol} is not allowed`
 
-  const policy = addressPolicy()
-  if (policy === 'anything') return null
+  if (allowedPrivateOrigins().has(url.origin)) return null
 
   const host = url.hostname.replace(/^\[|\]$/g, '')
   // A literal address is decided by the table; a name has to resolve first, and
-  // every address it answers with must be allowed. A name that does not resolve
+  // every address it answers with must be public. A name that does not resolve
   // is refused rather than passed through: a lookup that fails now and succeeds
   // at connect time is exactly the race the check exists for.
   if (isAddressLiteral(host)) {
-    return isFetchableAddress(host, policy) ? null : `address ${host} is not public`
+    return isPublicAddress(host) ? null : `address ${host} is not public`
   }
 
   let addresses: Array<{ address: string }>
@@ -55,7 +72,7 @@ export async function blockedUrlReason(rawUrl: string): Promise<string | null> {
     return `host ${host} does not resolve`
   }
   for (const { address } of addresses) {
-    if (!isFetchableAddress(address, policy))
+    if (!isPublicAddress(address))
       return `host ${host} resolves to ${address}, which is not public`
   }
   return null

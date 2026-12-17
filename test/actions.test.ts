@@ -15,6 +15,7 @@ import { createRequestEvent } from '@solidjs/web'
 
 import { collectingCookieJar, type CookieJar } from '../src/server/cookies'
 import type { SessionUser } from '../src/server/auth'
+import { setAllowedOrigins } from './allow-origin'
 import {
   epochMs,
   newCategoryId,
@@ -471,6 +472,7 @@ describe('feed mutations', () => {
       port: 0,
       fetch: () => new Response(rss, { headers: { 'content-type': 'application/rss+xml' } }),
     })
+    const restoreOrigins = setAllowedOrigins(`http://127.0.0.1:${server.port}`)
     try {
       const url = `http://127.0.0.1:${server.port}/feed`
       const out = await rpc({ user }, () => addFeed({ url, title: 'Comic' }))
@@ -484,6 +486,7 @@ describe('feed mutations', () => {
         await status(rpc({ user }, () => addFeed({ url, title: `  ${'x'.repeat(500)}` }))),
       ).toBe(200)
     } finally {
+      restoreOrigins()
       server.stop(true)
     }
   })

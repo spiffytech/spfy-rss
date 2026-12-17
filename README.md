@@ -45,8 +45,7 @@ Environment (all documented, with defaults, in `.env.example`):
 | `READER_DB_PATH`                              | SQLite file (default `./data/reader.sqlite`).                                        |
 | `PORT`                                        | HTTP port (default `5173`; the container sets `3000`).                               |
 | `SIGNUP_FIRST_ONLY`                           | `1` (default): only the signup that bootstraps an empty instance. `0`: open to all.  |
-| `READER_ALLOW_PRIVATE_FETCH`                  | `loopback`/`private` allow inside-the-network feeds. Off by default.                 |
-| `MIGRATIONS_DIR`                              | Drizzle migrations folder (defaults to `./drizzle`).                                 |
+| `READER_ALLOW_PRIVATE_ORIGINS`                | Comma list of exact origins allowed on private addresses. Off by default.            |
 | `READER_PUBLIC_URL`                           | Public origin WebSub hubs POST back to. Empty = no WebSub.                           |
 | `SCHEDULER_ENABLED`                           | `0` pauses the poll loop (same as the `.scheduler-off` flag).                        |
 | `SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL`      | Fastest per-feed poll, minutes (5).                                                  |
@@ -62,21 +61,24 @@ Environment (all documented, with defaults, in `.env.example`):
 ## Run
 
 ```sh
-bun run dev        # Vite + API + scheduler + Tailwind watch
-bun run build      # CSS + client bundle → dist/
-bun run start      # production: bun server.ts
+bun run dev          # Vite + API + scheduler + Tailwind watch
+bun run build        # CSS + client bundle → dist/
+bun run build:binary # build + compile ./spfy-rss (single-file executable)
+bun run start        # production from source: bun server.ts
 ```
 
-| Script                 | What it does                                   |
-| ---------------------- | ---------------------------------------------- |
-| `bun run dev`          | Web, worker, CSS in parallel                   |
-| `bun run build`        | `build:css` + Vite build                       |
-| `bun run start`        | Serve `dist/` and the API                      |
-| `bun run check`        | `typecheck` + `test`                           |
-| `bun run test`         | `bun test` (server, shared, parser, scheduler) |
-| `bun run test:webview` | Built app driven in a webview                  |
-| `bun run typecheck`    | `tsc --noEmit`                                 |
-| `bun run db:generate`  | Generate a Drizzle migration from `schema.ts`  |
+| Script                 | What it does                                              |
+| ---------------------- | --------------------------------------------------------- |
+| `bun run dev`          | Web, worker, CSS in parallel                              |
+| `bun run build`        | `build:css` + Vite build                                  |
+| `bun run build:binary` | Build and compile the single-file `./spfy-rss` executable |
+| `bun run start`        | Serve `dist/` and the API from source                     |
+| `bun run check`        | `typecheck` + `test`                                      |
+| `bun run test`         | `bun test` (server, shared, parser, scheduler)            |
+| `bun run test:binary`  | Smoke-test the compiled `./spfy-rss` binary               |
+| `bun run test:webview` | Built app driven in a webview                             |
+| `bun run typecheck`    | `tsc --noEmit`                                            |
+| `bun run db:generate`  | Generate a Drizzle migration and update the embedded TS   |
 
 The database migrates itself on startup. Runtime state (`data/reader.sqlite`
 unless `READER_DB_PATH` says otherwise, plus the scheduler flags beside it) is
@@ -84,14 +86,17 @@ created on first run and git-ignored.
 
 ## Deploy
 
-`Dockerfile` builds from the repository root; compose supplies `SESSION_SECRET`,
-`READER_PUBLIC_URL` and the volume that backs `/data`.
+`Dockerfile` builds the compiled single-file binary and ships it on distroless;
+compose supplies `SESSION_SECRET`, `READER_PUBLIC_URL` and the volume that backs
+`/data`. The binary also carries maintenance subcommands: `healthcheck`,
+`set-password <username>` (password on stdin), and `backfill-youtube-duration`.
 
 The app fetches what feeds point at (feed URLs and their redirects, feed-declared
 icons, WebSub hubs) and refuses anything that is not http(s) on a public address,
 so a subscription cannot reach a metadata service or the inside of the network.
-`READER_ALLOW_PRIVATE_FETCH=1` turns the address rule off for an
-inside-the-network deployment.
+`READER_ALLOW_PRIVATE_ORIGINS` names exact origins (`scheme://host[:port]`,
+comma-separated) that may resolve privately — for an inside-the-network feed;
+every other destination and redirect hop stays guarded.
 
 ## Authentication
 
@@ -103,6 +108,8 @@ password hash and must be given one:
 
 ```sh
 echo -n 'correct horse' | bun run scripts/set-password.ts spiffy
+# In the deployed container:
+echo -n 'correct horse' | docker compose exec -T spfy-rss /app/spfy-rss set-password spiffy
 ```
 
 ## Features

@@ -6,6 +6,7 @@ import { ensureFeedIcon } from '../src/server/fetch/icons'
 import { ingestFeedOutcome, fetchAndIngest } from '../src/server/fetch/fetch-feed'
 import { parseFeedBody } from '../src/server/fetch/parse'
 import { epochMs, newCategoryId, newFeedId, newUserId } from '../src/shared/ids'
+import { setAllowedOrigins } from './allow-origin'
 
 const NOW = 1_750_000_000_000
 const opts = { now: NOW, jitterSeconds: () => 0 }
@@ -62,18 +63,23 @@ test('ensureFeedIcon fetches bytes once and then stands down', async () => {
     [feedId, 'Blog', 'https://a.example/feed', NOW],
   )
   const url = `http://localhost:${server.port}/favicon.png`
+  const restoreOrigins = setAllowedOrigins(`http://localhost:${server.port}`)
 
-  expect(await ensureFeedIcon({ handle, feedId, candidates: [url], now: NOW })).toBe(true)
-  expect(hits).toBe(1)
-  expect(handle.db.select().from(feedIcons).all()).toHaveLength(1)
-  const icon = handle.db.select().from(icons).all()[0]!
-  expect(icon.mimeType).toBe('image/png')
-  expect(Array.from(icon.data)).toEqual([137, 80, 78, 71])
+  try {
+    expect(await ensureFeedIcon({ handle, feedId, candidates: [url], now: NOW })).toBe(true)
+    expect(hits).toBe(1)
+    expect(handle.db.select().from(feedIcons).all()).toHaveLength(1)
+    const icon = handle.db.select().from(icons).all()[0]!
+    expect(icon.mimeType).toBe('image/png')
+    expect(Array.from(icon.data)).toEqual([137, 80, 78, 71])
 
-  // second call: already has an icon — no refetch
-  expect(await ensureFeedIcon({ handle, feedId, candidates: [url], now: NOW })).toBe(true)
-  expect(hits).toBe(1)
-  server.stop(true)
+    // second call: already has an icon — no refetch
+    expect(await ensureFeedIcon({ handle, feedId, candidates: [url], now: NOW })).toBe(true)
+    expect(hits).toBe(1)
+  } finally {
+    restoreOrigins()
+    server.stop(true)
+  }
 })
 
 test('an icon that redirects to a private address is not fetched or stored', async () => {
@@ -91,8 +97,7 @@ test('an icon that redirects to a private address is not fetched or stored', asy
     'INSERT INTO feeds (id, user_id, category_id, title, feed_url, created_at) VALUES (?, (SELECT id FROM users), (SELECT id FROM categories), ?, ?, ?)',
     [feedId, 'Blog', 'https://a.example/feed', NOW],
   )
-  const previous = process.env.READER_ALLOW_PRIVATE_FETCH
-  process.env.READER_ALLOW_PRIVATE_FETCH = 'loopback'
+  const restoreOrigins = setAllowedOrigins(`http://localhost:${server.port}`)
   try {
     expect(
       await ensureFeedIcon({
@@ -107,7 +112,7 @@ test('an icon that redirects to a private address is not fetched or stored', asy
     expect(hits).toBe(1)
     expect(handle.db.select().from(feedIcons).all()).toHaveLength(0)
   } finally {
-    process.env.READER_ALLOW_PRIVATE_FETCH = previous
+    restoreOrigins()
     server.stop(true)
     handle.sqlite.close()
   }
@@ -130,20 +135,25 @@ test('a failed icon attempt is retried only after the window', async () => {
   )
   const base = `http://localhost:${server.port}`
   const candidates = [`${base}/a.png`, `${base}/b.png`]
+  const restoreOrigins = setAllowedOrigins(base)
 
-  expect(await ensureFeedIcon({ handle, feedId, candidates, now: NOW })).toBe(false)
-  expect(hits).toBe(2) // every candidate tried once
+  try {
+    expect(await ensureFeedIcon({ handle, feedId, candidates, now: NOW })).toBe(false)
+    expect(hits).toBe(2) // every candidate tried once
 
-  // Inside the window: no requests at all, even though there is still no icon.
-  expect(await ensureFeedIcon({ handle, feedId, candidates, now: NOW + 86_400_000 })).toBe(false)
-  expect(hits).toBe(2)
+    // Inside the window: no requests at all, even though there is still no icon.
+    expect(await ensureFeedIcon({ handle, feedId, candidates, now: NOW + 86_400_000 })).toBe(false)
+    expect(hits).toBe(2)
 
-  // Past the window: one more round.
-  expect(await ensureFeedIcon({ handle, feedId, candidates, now: NOW + 8 * 86_400_000 })).toBe(
-    false,
-  )
-  expect(hits).toBe(4)
-  server.stop(true)
+    // Past the window: one more round.
+    expect(await ensureFeedIcon({ handle, feedId, candidates, now: NOW + 8 * 86_400_000 })).toBe(
+      false,
+    )
+    expect(hits).toBe(4)
+  } finally {
+    restoreOrigins()
+    server.stop(true)
+  }
 })
 
 test('fetchAndIngest wires the whole cycle including the favicon fallback', async () => {
@@ -172,10 +182,15 @@ test('fetchAndIngest wires the whole cycle including the favicon fallback', asyn
     [feedId, 'Blog', `http://localhost:${server.port}/feed.xml`, NOW],
   )
 
-  const result = await fetchAndIngest({ handle, feedId, now: NOW })
-  expect(result.kind).toBe('ok')
-  if (result.kind === 'ok') expect(result.inserted).toBe(1)
-  expect(faviconHits).toBe(1) // site favicon.ico fallback resolved from the feed's link
-  expect(handle.db.select().from(feedIcons).all()).toHaveLength(1)
-  server.stop(true)
+  const restoreOrigins = setAllowedOrigins(base)
+  try {
+    const result = await fetchAndIngest({ handle, feedId, now: NOW })
+    expect(result.kind).toBe('ok')
+    if (result.kind === 'ok') expect(result.inserted).toBe(1)
+    expect(faviconHits).toBe(1) // site favicon.ico fallback resolved from the feed's link
+    expect(handle.db.select().from(feedIcons).all()).toHaveLength(1)
+  } finally {
+    restoreOrigins()
+    server.stop(true)
+  }
 })

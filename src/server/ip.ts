@@ -1,7 +1,7 @@
 /**
- * Address classification, shared by two decisions: which outbound requests may
- * leave this process (src/server/fetch/outbound.ts) and whether a connection
- * comes from our own side of the network (src/server/client-ip.ts).
+ * Address classification: whether an address is on the public internet, used
+ * by outbound fetch checks (src/server/fetch/outbound.ts) and client-ip checks
+ * (src/server/client-ip.ts).
  *
  * One table of the ranges that are not "somebody's public server": this host, a
  * private or carrier-grade network, a link-local address (cloud metadata lives
@@ -125,24 +125,6 @@ const parseCidr = (cidr: string): Net => {
 
 const BLOCKED_NETS = BLOCKED_CIDRS.map(parseCidr)
 
-/** This host's own addresses — the one thing a test or a bare-metal operator is
- *  likely to want back. */
-const LOOPBACK_NETS = ['127.0.0.0/8', '::1/128'].map(parseCidr)
-
-/**
- * What `READER_ALLOW_PRIVATE_FETCH` asks for: the default polices every
- * address, `loopback` gives back this host's own addresses, `1` (or `private`)
- * polices nothing at all.
- */
-export type AddressPolicy = 'public-only' | 'loopback-too' | 'anything'
-
-export const addressPolicy = (): AddressPolicy => {
-  const mode = (process.env.READER_ALLOW_PRIVATE_FETCH ?? '').toLowerCase()
-  if (mode === '1' || mode === 'private') return 'anything'
-  if (mode === 'loopback') return 'loopback-too'
-  return 'public-only'
-}
-
 /** Does this name parse as an IP address (v4 or v6), rather than a host name? */
 export function isAddressLiteral(host: string): boolean {
   return ipToBytes(host) !== null
@@ -150,21 +132,10 @@ export function isAddressLiteral(host: string): boolean {
 
 /**
  * Is this an address on the public internet? Anything else — loopback, a
- * private or link-local range, an address we cannot even parse — is not. The
- * operator escape hatch does not touch this answer: "is it public" is a fact,
- * "may we fetch it" is a policy.
+ * private or link-local range, an address we cannot even parse — is not.
  */
 export function isPublicAddress(ip: string): boolean {
   const bytes = ipToBytes(ip)
   if (bytes === null) return false
   return !BLOCKED_NETS.some((net) => inNet(bytes, net))
-}
-
-/** May an outbound request go to this address, under the operator's policy? */
-export function isFetchableAddress(ip: string, policy: AddressPolicy): boolean {
-  const bytes = ipToBytes(ip)
-  if (bytes === null) return false
-  if (policy === 'anything') return true
-  if (!BLOCKED_NETS.some((net) => inNet(bytes, net))) return true
-  return policy === 'loopback-too' && LOOPBACK_NETS.some((net) => inNet(bytes, net))
 }

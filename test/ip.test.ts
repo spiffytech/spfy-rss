@@ -5,14 +5,9 @@
  * pinned here — first and last address inside, neighbours outside — along with
  * the spellings an attacker would try to slip past the table.
  */
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 
-import {
-  addressPolicy,
-  isAddressLiteral,
-  isFetchableAddress,
-  isPublicAddress,
-} from '../src/server/ip'
+import { isAddressLiteral, isPublicAddress } from '../src/server/ip'
 
 const NOT_PUBLIC = [
   // IPv4: both ends of every blocked range, and the shapes in between.
@@ -148,45 +143,4 @@ test('an IPv4 address is never matched against an IPv6 range, or the reverse', (
   expect(isPublicAddress('0.0.0.1')).toBe(false)
 })
 
-const env = process.env.READER_ALLOW_PRIVATE_FETCH
-const setMode = (mode: string | undefined) => {
-  if (mode === undefined) delete process.env.READER_ALLOW_PRIVATE_FETCH
-  else process.env.READER_ALLOW_PRIVATE_FETCH = mode
-}
-beforeEach(() => setMode(undefined))
-afterEach(() => setMode(env))
 
-test('the operator mode is read from the environment, case-insensitively', () => {
-  expect(addressPolicy()).toBe('public-only') // unset: police everything
-  setMode('1')
-  expect(addressPolicy()).toBe('anything')
-  setMode('private')
-  expect(addressPolicy()).toBe('anything')
-  setMode('PRIVATE')
-  expect(addressPolicy()).toBe('anything')
-  setMode('loopback')
-  expect(addressPolicy()).toBe('loopback-too')
-  setMode('LOOPBACK')
-  expect(addressPolicy()).toBe('loopback-too')
-  setMode('nonsense')
-  expect(addressPolicy()).toBe('public-only')
-})
-
-test('the policy decides fetches: public is always fine, private only by choice', () => {
-  expect(isFetchableAddress('8.8.8.8', 'public-only')).toBe(true)
-  expect(isFetchableAddress('::ffff:8.8.8.8', 'public-only')).toBe(true)
-  expect(isFetchableAddress('127.0.0.1', 'public-only')).toBe(false)
-  expect(isFetchableAddress('10.1.2.3', 'public-only')).toBe(false)
-  expect(isFetchableAddress('not-an-ip', 'public-only')).toBe(false)
-
-  // loopback-too gives back this host's own addresses and nothing else.
-  expect(isFetchableAddress('127.0.0.1', 'loopback-too')).toBe(true)
-  expect(isFetchableAddress('::1', 'loopback-too')).toBe(true)
-  expect(isFetchableAddress('10.1.2.3', 'loopback-too')).toBe(false)
-  expect(isFetchableAddress('169.254.169.254', 'loopback-too')).toBe(false)
-
-  // anything polices nothing at all — that is the point of the escape hatch.
-  expect(isFetchableAddress('10.1.2.3', 'anything')).toBe(true)
-  expect(isFetchableAddress('127.0.0.1', 'anything')).toBe(true)
-  expect(isFetchableAddress('not-an-ip', 'anything')).toBe(false) // still not an address
-})

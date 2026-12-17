@@ -3,6 +3,7 @@ import { useLocation } from '@solidjs/router'
 
 import { filterIdentity, hasView as sharedHasView, parseFilterFromUrl } from '../shared/filter'
 import type { EntriesFilter } from '../shared/filter'
+import { startClock } from '../lib/clock'
 import { attachPressHaptics, hapticOff, hapticOn } from '../lib/haptics'
 import { attachKeyboard } from '../lib/keyboard'
 import { watchNavIntent } from '../lib/nav-intent'
@@ -65,6 +66,7 @@ export const ReaderPage = () => {
       setViewMode(r.effectiveViewMode() === 'expanded' ? 'list' : 'expanded')
     })
     const stopIntent = watchNavIntent()
+    const stopClock = startClock()
     const stopIdle = r.startIdleRefresh()
     const stopScroll = watchScroll(r)
     // A back/forward full load cannot be seen by the server: the document
@@ -96,6 +98,7 @@ export const ReaderPage = () => {
     return () => {
       stopKeys()
       stopIntent()
+      stopClock()
       stopIdle()
       stopScroll()
       stopMemory()

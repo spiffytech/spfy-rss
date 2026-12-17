@@ -40,9 +40,9 @@ export function computeUnreadCount(
 }
 
 /** Compact relative-time label ("5m", "3d", "2y"). */
-export function timeAgo(ms: number): string {
+export function timeAgo(ms: number, now: number = Date.now()): string {
   if (Number.isNaN(ms)) return ''
-  const diff = Date.now() - ms
+  const diff = now - ms
   const mins = Math.floor(diff / 60_000)
   if (mins < 1) return 'now'
   if (mins < 60) return `${mins}m`

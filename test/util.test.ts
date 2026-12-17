@@ -49,6 +49,8 @@ describe('timeAgo', () => {
 
   test('minutes', () => {
     expect(timeAgo(Date.now() - 5 * 60_000)).toBe('5m')
+    // An explicit clock keeps the label a pure function of its inputs.
+    expect(timeAgo(1_000_000, 1_000_000 + 19 * 60_000)).toBe('19m')
   })
 
   test('hours', () => {

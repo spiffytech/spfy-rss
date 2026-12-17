@@ -2,7 +2,7 @@ import { Show, createEffect, createSignal } from 'solid-js'
 
 import type { EntrySummary } from '../shared/types'
 import { READING_TIME_DISPLAY_MIN } from '../shared/prefs'
-import { timeAgo } from '../shared/util'
+import { timeAgoNow } from '../lib/clock'
 import { hapticOff, hapticOn } from '../lib/haptics'
 import { trackCard } from '../lib/observers'
 import { safeUrlProtocol } from '../lib/display/policy'
@@ -192,7 +192,7 @@ export const EntryItem = (props: {
           rel="noreferrer"
           title={new Date(props.entry.publishedAt).toISOString()}
         >
-          {timeAgo(props.entry.publishedAt)}
+          {timeAgoNow(props.entry.publishedAt)}
         </a>
         <button
           type="button"

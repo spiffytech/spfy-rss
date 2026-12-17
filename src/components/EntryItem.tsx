@@ -3,6 +3,7 @@ import { Show, createEffect, createSignal } from 'solid-js'
 import type { EntrySummary } from '../shared/types'
 import { READING_TIME_DISPLAY_MIN } from '../shared/prefs'
 import { timeAgo } from '../shared/util'
+import { hapticOff, hapticOn } from '../lib/haptics'
 import { trackCard } from '../lib/observers'
 import { safeUrlProtocol } from '../lib/display/policy'
 import { sinkEntryContent, transformEntryContent } from '../lib/display/render'
@@ -146,14 +147,19 @@ export const EntryItem = (props: {
     if (target.closest('button')) return
     // Links open normally; clicks inside an expanded body don't fold it.
     if (!target.closest('a') && !target.closest('.reading')) {
+      if (r.session.expandedIds.includes(props.entry.id)) hapticOff()
+      else hapticOn()
       toggleExpanded(props.entry.id)
       return
     }
     // Clicking an entry is explicit: mark read even when mark-read-on-scroll is
     // disabled for the feed, and even in list view (canAutoRead owns the
     // keep-unread/search guards).
-    if (canAutoRead(props.entry.id, false, { ignoreFeedSetting: true, explicit: true }))
+    if (canAutoRead(props.entry.id, false, { ignoreFeedSetting: true, explicit: true })) {
       markRead([props.entry.id])
+      // A link press already ticks through the global button/link feedback.
+      if (!target.closest('a')) hapticOff()
+    }
   }
 
   return (
@@ -190,10 +196,15 @@ export const EntryItem = (props: {
         </a>
         <button
           type="button"
+          data-haptic-skip
           class="entry-btn"
           title="Star (s)"
           aria-label={starred() ? 'Unstar' : 'Star'}
-          onClick={() => void toggleStar(props.entry.id)}
+          onClick={() => {
+            if (starred()) hapticOff()
+            else hapticOn()
+            void toggleStar(props.entry.id)
+          }}
         >
           <span aria-hidden="true" class={starred() ? 'text-yellow-500' : ''}>
             {starred() ? '★' : '☆'}
@@ -201,6 +212,7 @@ export const EntryItem = (props: {
         </button>
         <button
           type="button"
+          data-haptic-skip
           class={[
             'entry-btn',
             kept() ? 'text-accent' : unread() ? 'text-gray-700' : 'text-gray-500',
@@ -209,7 +221,11 @@ export const EntryItem = (props: {
             unread() ? (kept() ? 'Kept unread (m to release)' : 'Mark read (m)') : 'Mark unread (m)'
           }
           aria-label={unread() ? (kept() ? 'Kept unread' : 'Mark read') : 'Mark unread'}
-          onClick={() => toggleRead(props.entry.id)}
+          onClick={() => {
+            if (unread()) hapticOff()
+            else hapticOn()
+            toggleRead(props.entry.id)
+          }}
         >
           <span aria-hidden="true">{unread() ? '●' : '○'}</span>
         </button>
@@ -218,6 +234,7 @@ export const EntryItem = (props: {
             no cursor to infer, no hover, no gesture. */}
         <button
           type="button"
+          data-haptic-skip
           class="entry-btn ml-auto"
           data-testid="entry-actions"
           title="More actions"

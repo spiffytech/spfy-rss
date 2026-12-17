@@ -3217,6 +3217,18 @@ it('a swipe right opens the mobile drawer; a left swipe closes it', async () => 
     restoreUnread()
     await openFeedView(view)
 
+    await view.evaluate(`
+      (() => {
+        window.__vibrations = []
+        Object.defineProperty(navigator, 'vibrate', {
+          configurable: true,
+          value: (pattern) => { window.__vibrations.push(pattern); return true },
+        })
+        return true
+      })()
+    `)
+    const vibrations = `window.__vibrations.join(',')`
+
     const drawerWidth = `(() => {
       const el = document.querySelector('.app-sidebar')
       return el ? Math.round(el.getBoundingClientRect().width) : -1
@@ -3256,6 +3268,7 @@ it('a swipe right opens the mobile drawer; a left swipe closes it', async () => 
       })()
     `)
     expect(await view.evaluate(drawerWidth)).toBe(0)
+    expect(await view.evaluate(vibrations)).toBe('')
 
     await view.evaluate(swipe(120, 280))
     const opened = (await view.evaluate(
@@ -3265,8 +3278,10 @@ it('a swipe right opens the mobile drawer; a left swipe closes it', async () => 
       ),
     )) as number
     expect(opened).toBeGreaterThan(200)
+    // Opening is the firm toggle-on pulse.
+    expect(await view.evaluate(vibrations)).toBe('20')
 
-    // Swiping left on the open drawer puts it away again.
+    // Swiping left on the open drawer puts it away again, with the softer off pulse.
     await view.evaluate(swipe(280, 120))
     const closed = (await view.evaluate(
       until(
@@ -3275,6 +3290,45 @@ it('a swipe right opens the mobile drawer; a left swipe closes it', async () => 
       ),
     )) as number
     expect(closed).toBe(1)
+    expect(await view.evaluate(vibrations)).toBe('20,8')
+
+    // The hamburger carries the same on/off distinction and skips press feedback.
+    // A pointerdown clears the swipe's click-swallow flag before the click lands.
+    const tap = (selector: string) => `
+      (() => {
+        const el = document.querySelector(${JSON.stringify(selector)})
+        el.dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, cancelable: true, pointerId: 11, isPrimary: true,
+          pointerType: 'touch', button: 0, buttons: 1, clientX: 20, clientY: 20,
+        }))
+        el.click()
+        return true
+      })()
+    `
+    await view.evaluate(tap('button[aria-label="Toggle feed list"]'))
+    expect(await view.evaluate(drawerWidth)).toBeGreaterThan(200)
+    await view.evaluate(tap('button[aria-label="Toggle feed list"]'))
+    expect(await view.evaluate(drawerWidth)).toBe(0)
+    expect(await view.evaluate(vibrations)).toBe('20,8,20,8')
+
+    // Pressing a regular button ticks on down and softer on up; a drag that
+    // scrolls away cancels the up tick.
+    await view.evaluate(`
+      (() => {
+        const button = document.querySelector('button[aria-label="Next entry (j)"]')
+        const fire = (type, x, buttons) => button.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId: 9, isPrimary: true,
+          pointerType: 'touch', button: 0, buttons, clientX: x, clientY: 40,
+        }))
+        fire('pointerdown', 200, 1)
+        fire('pointerup', 200, 0)
+        fire('pointerdown', 200, 1)
+        fire('pointermove', 240, 1)
+        fire('pointerup', 240, 0)
+        return true
+      })()
+    `)
+    expect(await view.evaluate(vibrations)).toBe('20,8,20,8,12,6,12')
   } finally {
     await view.close()
   }

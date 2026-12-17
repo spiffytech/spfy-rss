@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from '@solidjs/router'
 import type { FeedId } from '../shared/ids'
 import { computePopoverPlacement } from '../shared/popover'
 import { DEFAULT_HIDE_EMPTY_FEEDS } from '../shared/prefs'
+import { hapticOff, hapticOn, hapticSelect } from '../lib/haptics'
 import { createSearch } from '../lib/search'
 import { clearScrollMemory } from '../lib/scroll-memory'
 import * as api from '../server/actions'
@@ -121,6 +122,7 @@ export const FeedMenu = () => {
     if (!panelEl || panelEl.open) return
     place()
     panelEl.showModal()
+    hapticSelect()
     setOpen(true)
     watchTrigger()
   }
@@ -171,9 +173,21 @@ export const FeedMenu = () => {
   const onViewMode = () =>
     runAndClose(() => setViewMode(effectiveViewMode() === 'expanded' ? 'list' : 'expanded'))
   const onSort = () => runAndClose(() => setSort(r.sortOrder() === 'newest' ? 'oldest' : 'newest'))
-  const onToggleAutoRead = () => runAndClose(() => toggleAutoRead(feedId() as FeedId))
-  const onHideEmptyFeeds = () => runAndClose(() => toggleHideEmptyFeeds())
-  const onHideReadItems = () => runAndClose(() => setHideReadItems(!r.hidesReadItems()))
+  const onToggleAutoRead = () => {
+    if (autoReadOff()) hapticOn()
+    else hapticOff()
+    return runAndClose(() => toggleAutoRead(feedId() as FeedId))
+  }
+  const onHideEmptyFeeds = () => {
+    if (r.panel.userPrefs.hideEmptyFeeds ?? DEFAULT_HIDE_EMPTY_FEEDS) hapticOff()
+    else hapticOn()
+    return runAndClose(() => toggleHideEmptyFeeds())
+  }
+  const onHideReadItems = () => {
+    if (r.hidesReadItems()) hapticOff()
+    else hapticOn()
+    return runAndClose(() => setHideReadItems(!r.hidesReadItems()))
+  }
   const onClearSearch = () => runAndClose(() => search.clearSearch())
   /** Keep the term, drop the view: the same results, no longer confined. */
   const onSearchAll = () =>
@@ -191,8 +205,13 @@ export const FeedMenu = () => {
     closePanel()
   }
 
-  const onToggleFavorite = (): Promise<void> =>
-    runAndClose(() => toggleFavorite(feedId() as FeedId))
+  const onToggleFavorite = (): Promise<void> => {
+    const id = feedId()
+    if (id == null || id === '') return Promise.resolve()
+    if (isFavorite(id as FeedId)) hapticOff()
+    else hapticOn()
+    return runAndClose(() => toggleFavorite(id as FeedId))
+  }
 
   const onUnsubscribe = async (): Promise<void> => {
     const id = feedId()
@@ -221,6 +240,7 @@ export const FeedMenu = () => {
         aria-expanded={open() ? 'true' : 'false'}
         aria-controls={PANEL_ID}
         data-testid="feed-menu-trigger"
+        data-haptic-skip
         class="w-full md:w-auto min-h-11 min-w-0 flex items-center gap-x-2 px-3 py-2 border border-line rounded-lg bg-white hover:bg-surface active:bg-line leading-none text-left"
         onClick={openPanel}
       >
@@ -349,6 +369,7 @@ export const FeedMenu = () => {
             <Show when={isFeedView() && !searchActive() && unreadMode()}>
               <button
                 type="button"
+                data-haptic-skip
                 class={['menu-row', { [TOGGLE_ON]: !autoReadOff() }]}
                 aria-pressed={autoReadOff() ? 'true' : 'false'}
                 onClick={onToggleAutoRead}
@@ -358,6 +379,7 @@ export const FeedMenu = () => {
             </Show>
             <button
               type="button"
+              data-haptic-skip
               class={[
                 'menu-row',
                 {
@@ -375,6 +397,7 @@ export const FeedMenu = () => {
             <Show when={!searchActive() && unreadMode()}>
               <button
                 type="button"
+                data-haptic-skip
                 class={['menu-row', { [TOGGLE_ON]: r.hidesReadItems() }]}
                 data-testid="feed-menu-read-items"
                 aria-pressed={r.hidesReadItems() ? 'true' : 'false'}
@@ -391,6 +414,7 @@ export const FeedMenu = () => {
             <Show when={isFeedView()}>
               <button
                 type="button"
+                data-haptic-skip
                 class="menu-row"
                 data-testid="feed-menu-favorite"
                 onClick={() => void onToggleFavorite()}

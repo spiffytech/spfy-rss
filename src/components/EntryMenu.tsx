@@ -2,6 +2,7 @@ import { onSettled } from 'solid-js'
 
 import type { EntryId } from '../shared/ids'
 import { POPOVER_GAP, POPOVER_MARGIN, computePopoverPlacement } from '../shared/popover'
+import { hapticSelect } from '../lib/haptics'
 import { useReader } from '../lib/reader-context'
 
 /** Room two menu rows need; below that the menu is worth flipping above. */
@@ -57,6 +58,7 @@ export const EntryMenu = (props: {
   onSettled(() => {
     place()
     panelEl?.showModal()
+    hapticSelect()
   })
 
   const run = (direction: 'above' | 'below'): void => {

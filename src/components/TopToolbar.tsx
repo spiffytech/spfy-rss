@@ -48,6 +48,7 @@ export const TopToolbar = (props: { onToggleSidebar: () => void; reading: boolea
       {/* Mobile hamburger: toggles the sidebar drawer */}
       <button
         type="button"
+        data-haptic-skip
         class="toolbar-btn md:hidden"
         title="Toggle feed list"
         aria-label="Toggle feed list"

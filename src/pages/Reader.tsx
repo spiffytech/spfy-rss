@@ -3,6 +3,7 @@ import { useLocation } from '@solidjs/router'
 
 import { filterIdentity, hasView as sharedHasView, parseFilterFromUrl } from '../shared/filter'
 import type { EntriesFilter } from '../shared/filter'
+import { attachPressHaptics, hapticOff, hapticOn } from '../lib/haptics'
 import { attachKeyboard } from '../lib/keyboard'
 import { watchNavIntent } from '../lib/nav-intent'
 import { createReader } from '../lib/reader'
@@ -80,12 +81,17 @@ export const ReaderPage = () => {
     // that is always there, so the same gesture must not write the signal.
     const stopSwipe = attachSwipe({
       onSwipeRight: () => {
-        if (!isDesktop()) setSidebarOpen(true)
+        if (isDesktop() || sidebarOpen()) return
+        setSidebarOpen(true)
+        hapticOn()
       },
       onSwipeLeft: () => {
-        if (!isDesktop()) setSidebarOpen(false)
+        if (isDesktop() || !sidebarOpen()) return
+        setSidebarOpen(false)
+        hapticOff()
       },
     })
+    const stopHaptics = attachPressHaptics()
 
     return () => {
       stopKeys()
@@ -94,6 +100,7 @@ export const ReaderPage = () => {
       stopScroll()
       stopMemory()
       stopSwipe()
+      stopHaptics()
       mql.removeEventListener('change', onChange)
     }
   })
@@ -233,7 +240,15 @@ export const ReaderPage = () => {
             what the boundary awaits (and what 'async' makes the server wait for).
             No wrapper `Show`: re-reading a projection must not re-suspend. */}
         <div class="grid grid-rows-[auto_auto_1fr] app-container flex-1 min-h-0">
-          <TopToolbar onToggleSidebar={() => setSidebarOpen(!sidebarOpen())} reading={hasView()} />
+          <TopToolbar
+            onToggleSidebar={() => {
+              const next = !sidebarOpen()
+              setSidebarOpen(next)
+              if (next) hapticOn()
+              else hapticOff()
+            }}
+            reading={hasView()}
+          />
 
           {/* A rejected write is already rolled back by the framework; this says
                 so instead of letting a row quietly flip back. */}
@@ -281,8 +296,12 @@ export const ReaderPage = () => {
               <div class="flex justify-end md:hidden p-2">
                 <button
                   type="button"
+                  data-haptic-skip
                   class="px-2 py-2 border border-gray-300 rounded-md"
-                  onClick={() => setSidebarOpen(false)}
+                  onClick={() => {
+                    setSidebarOpen(false)
+                    hapticOff()
+                  }}
                 >
                   ✕
                 </button>
@@ -294,7 +313,10 @@ export const ReaderPage = () => {
             {sidebarOpen() && !isDesktop() && (
               <div
                 class="fixed inset-0 z-20 bg-black/30 md:hidden"
-                onClick={() => setSidebarOpen(false)}
+                onClick={() => {
+                  setSidebarOpen(false)
+                  hapticOff()
+                }}
                 role="presentation"
               />
             )}

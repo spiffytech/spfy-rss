@@ -18,11 +18,22 @@ let timer: ReturnType<typeof setInterval> | undefined
 
 /** Start the shared clock (one timer per page); returns cleanup. */
 export const startClock = (): (() => void) => {
-  setNow(Date.now())
-  if (timer === undefined) {
-    timer = setInterval(() => setNow(Date.now()), 30_000)
+  const tick = (): void => {
+    setNow(Date.now())
   }
+  tick()
+  if (timer === undefined) {
+    timer = setInterval(tick, 30_000)
+  }
+  // A hidden tab may throttle or freeze timers; returning must refresh labels
+  // immediately rather than waiting for the next interval tick.
+  document.addEventListener('visibilitychange', tick)
+  addEventListener('pageshow', tick)
+  document.addEventListener('resume', tick)
   return () => {
+    document.removeEventListener('visibilitychange', tick)
+    removeEventListener('pageshow', tick)
+    document.removeEventListener('resume', tick)
     if (timer !== undefined) clearInterval(timer)
     timer = undefined
   }

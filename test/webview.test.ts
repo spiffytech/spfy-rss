@@ -2511,6 +2511,36 @@ it('the sidebar shows newest-unread age and the top bar shows no unread count', 
   }
 }, 60_000)
 
+it('relative-time labels refresh when the tab resumes', async () => {
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  const feedId = fixtureFeedId()
+  try {
+    await signIn(view)
+    restoreUnread()
+    await openFeedView(view, feedId)
+    await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 90'))
+
+    const before = await sidebarAge(view, feedId)
+    await view.evaluate(`(() => {
+      const realNow = Date.now.bind(Date)
+      Date.now = () => realNow() + 10 * 60_000
+      document.dispatchEvent(new Event('visibilitychange'))
+      return true
+    })()`)
+    const after = (await view.evaluate(
+      until(`const a = document.querySelector('[data-testid="feed-panel"] a[href="/?feed=${feedId}"]')
+        const c = a && a.closest('li') && a.closest('li').querySelector('[data-testid="feed-age"]')
+        const t = c ? c.textContent.trim() : ''
+        const mins = Number(t.slice(0, -1))
+        return t.endsWith('m') && Number.isInteger(mins) && mins > 0 ? t : ''`, 5_000),
+    )) as string
+    expect(after).not.toBe('')
+    expect(after).not.toBe(before)
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
 it('a rejected mark-read puts the row back', async () => {
   // The card is an optimistic guess. The framework owns it now, so a rejection
   // reverts without a manual rollback.

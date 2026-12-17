@@ -23,6 +23,14 @@ export type SessionUser = { id: UserId; username: string }
 export const SESSION_COOKIE = 'reader_session'
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
+/**
+ * How stale a visit must be before the sliding expiry is refreshed.
+ *
+ * Derived from the cookie's own expiry (issued at `exp - SESSION_TTL_MS`), so
+ * an active request inside the window writes no cookie at all.
+ */
+export const SESSION_TOUCH_MS = 5 * 60 * 1000
+
 export function sessionSecret(): string {
   const fromEnv = process.env.SESSION_SECRET
   // Required in every run, not just production: the old dev fallback was a
@@ -38,14 +46,16 @@ function hmac(payload: string): string {
   return new Bun.CryptoHasher('sha256', sessionSecret()).update(payload).digest('base64url')
 }
 
-export function signSession(user: SessionUser): string {
+export function signSession(user: SessionUser, now = Date.now()): string {
   const payload = Buffer.from(
-    JSON.stringify({ id: user.id, username: user.username, exp: Date.now() + SESSION_TTL_MS }),
+    JSON.stringify({ id: user.id, username: user.username, exp: now + SESSION_TTL_MS }),
   ).toString('base64url')
   return `${payload}.${hmac(payload)}`
 }
 
-export function readSession(cookie: string | undefined): SessionUser | null {
+export type SessionRecord = { user: SessionUser; expiresAt: number }
+
+export function readSession(cookie: string | undefined): SessionRecord | null {
   if (!cookie) return null
   const dot = cookie.lastIndexOf('.')
   if (dot < 0) return null
@@ -62,10 +72,19 @@ export function readSession(cookie: string | undefined): SessionUser | null {
       exp: number
     }
     if (typeof data.exp !== 'number' || data.exp < Date.now()) return null
-    return { id: data.id as UserId, username: data.username }
+    return {
+      user: { id: data.id as UserId, username: data.username },
+      expiresAt: data.exp,
+    }
   } catch {
     return null
   }
+}
+
+/** True once the cookie is older than the touch interval and should slide. */
+export function sessionNeedsRefresh(session: SessionRecord, now = Date.now()): boolean {
+  const issuedAt = session.expiresAt - SESSION_TTL_MS
+  return now - issuedAt >= SESSION_TOUCH_MS
 }
 
 export function sessionCookieOptions(): {

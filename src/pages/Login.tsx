@@ -68,7 +68,7 @@ export const LoginPage = () => {
             <h1 class="text-lg font-semibold leading-6">Sign in to spfy rss</h1>
             <p class="text-sm text-gray-500 leading-5">
               Uses your reader username and password. Sessions are cookie-based and expire after 30
-              days; signing out clears this browser's session.
+              days of inactivity; signing out clears this browser's session.
             </p>
           </div>
         </div>

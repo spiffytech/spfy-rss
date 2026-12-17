@@ -1,6 +1,13 @@
 import { expect, test } from 'bun:test'
 
-import { signSession, signupOpen, verifyLogin } from '../src/server/auth'
+import {
+  readSession,
+  SESSION_TOUCH_MS,
+  sessionNeedsRefresh,
+  signSession,
+  signupOpen,
+  verifyLogin,
+} from '../src/server/auth'
 import { openDatabase } from '../src/server/db'
 import { epochMs, newUserId } from '../src/shared/ids'
 
@@ -57,6 +64,15 @@ test('a session cannot be signed without SESSION_SECRET', () => {
   } finally {
     process.env.SESSION_SECRET = saved
   }
+})
+
+test('a session cookie slides only once past the touch window', () => {
+  const now = Date.now()
+  const user = { id: newUserId(epochMs(now)), username: 'spiffy' }
+  const session = readSession(signSession(user, now))
+  expect(session?.user).toEqual(user)
+  expect(sessionNeedsRefresh(session!, now + SESSION_TOUCH_MS - 1)).toBe(false)
+  expect(sessionNeedsRefresh(session!, now + SESSION_TOUCH_MS)).toBe(true)
 })
 
 test('the first signup bootstraps the instance; after that it is closed', () => {

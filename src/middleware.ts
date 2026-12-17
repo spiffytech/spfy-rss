@@ -1,7 +1,15 @@
 import type { StartMiddleware } from '@solidjs/vite-plugin'
 
 import { handleApiRoute } from './api-routes'
-import { readSession, SESSION_COOKIE, sessionSecret, type SessionUser } from './server/auth'
+import {
+  readSession,
+  SESSION_COOKIE,
+  sessionCookieOptions,
+  sessionNeedsRefresh,
+  sessionSecret,
+  signSession,
+  type SessionUser,
+} from './server/auth'
 import { collectingCookieJar, type CookieJar } from './server/cookies'
 import { withSecurityHeaders } from './server/security-headers'
 
@@ -66,7 +74,13 @@ export default (async (event, next) => {
 
   const { jar, setCookies } = collectingCookieJar(request.headers.get('cookie'))
   event.locals.cookies = jar
-  event.locals.user = readSession(jar.get(SESSION_COOKIE))
+  const session = readSession(jar.get(SESSION_COOKIE))
+  event.locals.user = session?.user ?? null
+  // Sliding expiry, throttled to the touch window so the hot path sends no
+  // cookie. A visit past the window re-signs the same user with a fresh TTL.
+  if (session && sessionNeedsRefresh(session)) {
+    jar.set(SESSION_COOKIE, signSession(session.user), sessionCookieOptions())
+  }
 
   /** How every response leaves this middleware: its cookies, and the headers
    *  every response carries whatever answered it. */

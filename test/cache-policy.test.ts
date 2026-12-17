@@ -21,7 +21,7 @@ const { default: middleware } = await import('../src/middleware')
 const { handleApiRoute } = await import('../src/api-routes')
 const { MAX_FEED_BYTES } = await import('../src/server/fetch/transport')
 const { BUILD_ID } = await import('../src/shared/build')
-const { signSession } = await import('../src/server/auth')
+const { signSession, SESSION_TOUCH_MS } = await import('../src/server/auth')
 const { openDatabase } = await import('../src/server/db')
 const { resetAppDb } = await import('../src/server/db-app')
 
@@ -123,6 +123,24 @@ test('server functions are never stored', async () => {
   const rpc = await runMiddleware('/_server/data/viewPanel-abc', { cookie })
   expect(rpc.status).toBe(200)
   expect(rpc.headers.get('cache-control')).toBe('private, no-store')
+})
+
+test('a visit inside the touch window sends no session cookie', async () => {
+  const reader = await runMiddleware('/', { cookie })
+  expect(reader.headers.getSetCookie().filter((c) => c.startsWith('reader_session='))).toHaveLength(
+    0,
+  )
+})
+
+test('a returning visit past the touch window slides the session cookie', async () => {
+  const stale = `reader_session=${signSession(user, Date.now() - SESSION_TOUCH_MS)}`
+  const reader = await runMiddleware('/', { cookie: stale })
+  expect(reader.status).toBe(200)
+  const refreshed = reader.headers
+    .getSetCookie()
+    .filter((c) => c.startsWith('reader_session='))
+  expect(refreshed).toHaveLength(1)
+  expect(refreshed[0]).toContain('Max-Age=2592000')
 })
 
 test('auth redirects and legacy redirects are never stored', async () => {

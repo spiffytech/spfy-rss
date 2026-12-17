@@ -1,33 +1,22 @@
-# Reader — Solid 2 start mode + Bun.serve: one Bun process serving app + RPC.
-# Build context is the repository root; see .dockerignore — data/, import-dump/
-# and the sqlite files must never enter an image.
-FROM oven/bun:1.4.4 AS builder
+# Reader: single compiled Bun executable serving Solid SSR, RPC, and the scheduler.
+# Build from the repository root; see .dockerignore.
+
+FROM oven/bun:1.4.5 AS builder
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY . .
-RUN bun run build
+RUN bun run build:binary && mkdir -p /app/empty-data
 
-FROM oven/bun:1.4.4
+# Distroless has glibc + libm + the loader (all a compiled Bun binary needs),
+# with no shell, package manager, or Bun install. Create /data here so a bare
+# `docker run` has a writable owner; compose mounts its volume over it.
+FROM gcr.io/distroless/base-debian12
 WORKDIR /app
+COPY --from=builder /app/spfy-rss /app/spfy-rss
+COPY --from=builder --chown=1000:1000 /app/empty-data /data
 ENV NODE_ENV=production
-# The cluster routes every service to :3000; keep that the image default so a
-# compose entry that forgets PORT still works.
 ENV PORT=3000
-# Runtime state lives outside the image. Compose mounts a volume at /data; this
-# default keeps a bare `docker run` working too.
 ENV READER_DB_PATH=/data/reader.sqlite
-COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile --production
-# server.ts runs from source under Bun — it imports src/startup (the scheduler)
-# and the data layer — and serves the built Solid app from dist/.
-COPY server.ts tsconfig.json ./
-COPY src ./src
-COPY --from=builder /app/dist ./dist
-# drizzle migrations (MIGRATIONS_DIR defaults beside server.ts)
-COPY drizzle ./drizzle
-# Operational scripts (run in the container, e.g. the YouTube duration backfill)
-COPY scripts ./scripts
-RUN mkdir -p /data && chown bun:bun /data
-USER bun
-CMD ["bun", "server.ts"]
+USER 1000:1000
+CMD ["/app/spfy-rss"]

@@ -14,6 +14,8 @@ import-dump
 
 # Not part of the image.
 dist
+spfy-rss
+spfy-rss.map
 test
 docs
 playground

@@ -126,6 +126,8 @@ bun run test:webview        # real-browser behavior suite (Bun.WebView → headl
                             # Linux, WKWebView on macOS): rebuilds, boots the app, exercises
                             # the Sanitizer/display pipeline. Needs Chrome; skip on a bare box.
 bun run typecheck           # types (tsc --noEmit; Solid's JSX types come from @solidjs/web)
+bun run build:binary        # build + compile the single-file ./spfy-rss executable
+bun run test:binary         # smoke-test the compiled ./spfy-rss binary
 bun run mutation            # mutation testing (Stryker + @hughescr/stryker-bun-runner, unit
                             # suite only): asks whether a test fails when the code changes.
                             # ~3 min for the whole app; incremental, so later runs are shorter.
@@ -144,8 +146,16 @@ Non-obvious tooling facts (all learned the hard way):
   `src/server/db/index.ts`.
 - `bun` builtins must be externalized twice in `vite.config.ts` — `ssr.external` (strings) and
   `build.rolldownOptions.external` — or the SSR build tries to resolve `bun:sqlite`.
-- `server.ts` pins `MIGRATIONS_DIR` to the app root: drizzle resolves migrations by folder, and
-  inside the built server bundle `import.meta.url` points into `dist/`.
+- Migrations are embedded: `db:generate` runs `drizzle-kit generate` then
+  `scripts/generate-migrations.ts`, which writes `src/server/db/migrations.generated.ts`. Commit
+  that file; `openDatabase` applies it with a Drizzle-compatible `__drizzle_migrations` table.
+- The compiled binary uses `compile-entry.ts` (at the repo root, outside `tsconfig`'s include),
+  which statically imports `dist/server/server.js` and `dist/client-assets.gen.ts`.
+  `scripts/embed-client-assets.ts` generates that module from `dist/client`, turning each file
+  into a `with { type: "file" }` import keyed by URL; no `--asset` layout is involved.
+  `server.ts` remains the source entry for `preview`/webview tests. Admin commands
+  (`healthcheck`, `set-password`, `backfill-youtube-duration`) live in `src/server/cli.ts`;
+  the image is distroless, so compose's healthcheck calls the binary itself.
 - `test/webview.test.ts` is the only place the display pipeline is proven against a real
   browser engine — run it after touching `src/lib/display/`. Its `signIn` helper drives the real
   login form (`view.click`/`view.type`): a programmatic `input.value = x` does not reach Solid's
@@ -189,7 +199,7 @@ shape to keep:
 | Reads and mutations                                 | `'use server'` functions in `src/server/actions.ts`      |
 | Plain URL endpoints (WebSub, `/health`, feed icons) | `src/api-routes.ts`, mounted from middleware             |
 | Client state                                        | `src/lib/reader.ts` (projections + session)              |
-| Production entry / dev worker                       | `server.ts` / `src/startup-cli.ts`                       |
+| Production entries / dev worker                     | `server.ts` + `compile-entry.ts` / `src/startup-cli.ts`  |
 
 Rules that survived the port:
 

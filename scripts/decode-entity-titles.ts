@@ -10,10 +10,9 @@
  * Dry run by default; `--apply` writes. Titles are in the search index, so the
  * FTS rows are rebuilt after a write.
  *
- * The runtime image ships no source, so bundle before running it in-container:
- *   bun build scripts/decode-entity-titles.ts --target bun --outfile /tmp/x.js
- *   cat /tmp/x.js | uc -c homelab-spfy service exec -T spfy-rss -- \
- *     sh -c 'cat > /tmp/x.js && bun /tmp/x.js --apply'
+ * The runtime image carries only the compiled server (no Bun, shell, or
+ * scripts), so run this from a checkout against a copy of the database:
+ *   READER_DB_PATH=/path/to/reader.sqlite bun run scripts/decode-entity-titles.ts --apply
  */
 import { Database } from 'bun:sqlite'
 import { join } from 'node:path'

@@ -15,6 +15,7 @@
  *    them, so it re-produces from those answers and the winning guess is
  *    confirmed rather than discarded.
  */
+import { isServer } from '@solidjs/web'
 import {
   action,
   createEffect,
@@ -325,6 +326,8 @@ export const createReader = (filter: () => EntriesFilter) => {
   const [inFlight, setInFlight] = createSignal<readonly string[]>([], { ownedWrite: true })
   const fetching = (): boolean => inFlight().includes(viewKey())
   const trackFetch = async <T>(work: () => Promise<T>): Promise<T> => {
+    // Server render awaits the read directly; its spinner state is client-only.
+    if (isServer) return work()
     const key = untrack(() => viewKey())
     setInFlight((keys) => [...keys, key])
     try {
@@ -498,12 +501,14 @@ export const createReader = (filter: () => EntriesFilter) => {
     try {
       const next = await api.viewPanel(currentFeedId())
       lastPanel = next
-      setOffline(false)
+      // Connectivity UI is client-only; server render has no prior panel to
+      // keep offline, and a write here is inert (and warns in dev).
+      if (!isServer) setOffline(false)
       return next
     } catch (error) {
       if (lastPanel !== null && (await checkVersion())) return lastPanel
       if (lastPanel !== null) {
-        setOffline(true)
+        if (!isServer) setOffline(true)
         return lastPanel
       }
       throw error

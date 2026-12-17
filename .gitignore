@@ -3,6 +3,8 @@ node_modules
 
 # build output
 dist
+spfy-rss
+spfy-rss.map
 
 # Tailwind CLI output (Vite hashes its own CSS)
 public/style.css

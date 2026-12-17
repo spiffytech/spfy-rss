@@ -17,13 +17,11 @@
  * variants, or feeds dropped by the account surgery — simply plan their own
  * target on the first tick, which is exactly the old behaviour for a new feed.
  *
- * Standalone on purpose (bun:sqlite only, no app imports) so the same script
- * runs against a local file and inside the deployed container:
+ * Standalone on purpose (bun:sqlite only, no app imports). The runtime image
+ * carries no Bun or shell, so run it from a checkout against a copy of the DB:
  *
- *   local: bun run scripts/backport-schedule.ts payload.json [dbPath]
- *   prod:  cat payload.json | uc -c homelab-spfy exec -T spfy-rss -- \
- *            sh -c 'cat > /tmp/backfill.ts && bun /tmp/backfill.ts'
- *          (payload on stdin; DB path from READER_DB_PATH)
+ *   bun run scripts/backport-schedule.ts payload.json [dbPath]
+ *   (or omit the path and set READER_DB_PATH)
  */
 import { Database } from 'bun:sqlite'
 

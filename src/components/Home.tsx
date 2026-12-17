@@ -2,7 +2,7 @@ import { For, Show, createMemo } from 'solid-js'
 
 import type { CategoryId } from '../shared/ids'
 import type { FeedInfo } from '../shared/types'
-import { compareTitlesCI } from '../shared/util'
+import { compareTitlesCI, timeAgo } from '../shared/util'
 import { useReader } from '../lib/reader-context'
 import { FeedIcon } from './FeedIcon'
 
@@ -86,16 +86,16 @@ export const Home = () => {
                           class="flex items-center gap-x-2 px-2 py-1.5 rounded hover:bg-gray-100 text-sm"
                         >
                           <FeedIcon feedId={feed.id} title={feed.title} />
-                          {/* Icon is centred against the text; the count shares the
+                          {/* Icon is centred against the text; the age shares the
                               name's baseline rather than being centred on it (a 12px
-                              number centred on a 14px line sits visibly high). */}
+                              label centred on a 14px line sits visibly high). */}
                           <span class="min-w-0 flex items-baseline gap-x-2">
                             <span class="truncate">{feed.title}</span>
                             <span
-                              data-testid="home-favorite-count"
+                              data-testid="home-favorite-age"
                               class="shrink-0 text-xs text-gray-500 tabular-nums"
                             >
-                              {r.counterFor(feed.id)}
+                              {feed.latestUnreadAt === null ? '' : timeAgo(feed.latestUnreadAt)}
                             </span>
                           </span>
                         </a>

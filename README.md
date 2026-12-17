@@ -108,7 +108,7 @@ echo -n 'correct horse' | bun run scripts/set-password.ts spiffy
 ## Features
 
 - **Sidebar** — Home (favorite feeds with something unread), Starred, folders,
-  unread counts, drag-to-resize, per-feed warning with the last fetch error.
+  newest-unread ages, drag-to-resize, per-feed warning with the last fetch error.
 - **Reading** — expanded or list view (`v`), star (`s`), read/unread (`m`),
   auto-read on scroll (per-feed opt-out), reading time above 5 minutes.
 - **Navigation** — `j`/`k` or arrows, `o`/Enter opens the original, `Space`

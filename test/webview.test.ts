@@ -1043,8 +1043,16 @@ it('header names a feed the sidebar hides (everything read, unread-only view)', 
     const sidebarText = (await view.evaluate(
       `(() => { const p = document.querySelector('[data-testid="feed-panel"]'); return p ? p.textContent : '' })()`,
     )) as string
+    const sidebarAge = (await view.evaluate(
+      `(() => {
+        const a = document.querySelector('[data-testid="feed-panel"] a[href="/?feed=${feedId}"]')
+        const c = a && a.closest('li') && a.closest('li').querySelector('[data-testid="feed-age"]')
+        return c ? c.textContent.trim() : null
+      })()`,
+    )) as string | null
     console.log('header label:', JSON.stringify(finalLabel), '| resolved:', JSON.stringify(label))
     expect(sidebarText).toContain('Blog')
+    expect(sidebarAge).toBe('')
     expect(finalLabel.startsWith('Blog')).toBe(true)
     expect(finalLabel.includes(feedId)).toBe(false)
   } finally {
@@ -1206,8 +1214,8 @@ it('home lists favorited feeds and nothing else', async () => {
     )) as string
     expect(flipped).toContain('Unfavorite feed')
 
-    // Star sits immediately left of the unread count. Scope to the favorited
-    // feed row: categories carry the same testid on their own count.
+    // Star sits immediately left of the newest-unread age. Scope to the favorited
+    // feed row: categories carry the same testid on their own age.
     const clusterOrder = (await view.evaluate(
       `(() => {
         const star = document.querySelector('[data-testid="feed-favorite"]')
@@ -1220,7 +1228,7 @@ it('home lists favorited feeds and nothing else', async () => {
     )) as string
     console.log('sidebar right-hand cluster:', clusterOrder)
     expect(clusterOrder).toContain('feed-favorite')
-    expect(clusterOrder.indexOf('feed-favorite')).toBeLessThan(clusterOrder.indexOf('feed-count'))
+    expect(clusterOrder.indexOf('feed-favorite')).toBeLessThan(clusterOrder.indexOf('feed-age'))
     await view.press('Escape')
 
     // The link appears on the home page, and the feed stays in its category.
@@ -1242,9 +1250,9 @@ it('home lists favorited feeds and nothing else', async () => {
                 label: link.textContent.trim(),
                 href: link.getAttribute('href'),
                 starred: !!document.querySelector('[data-testid="feed-favorite"]'),
-                count: (() => {
-                  const c = link.querySelector('[data-testid="home-favorite-count"]')
-                  return c ? Number(c.textContent.trim()) : null
+                age: (() => {
+                  const c = link.querySelector('[data-testid="home-favorite-age"]')
+                  return c ? c.textContent.trim() : null
                 })(),
               })
               if (Date.now() > deadline) return resolve(null)
@@ -1260,7 +1268,7 @@ it('home lists favorited feeds and nothing else', async () => {
       label: string
       href: string
       starred: boolean
-      count: number | null
+      age: string | null
     } | null
     console.log('home after favoriting:', JSON.stringify(after))
     expect(after).not.toBeNull()
@@ -1270,9 +1278,9 @@ it('home lists favorited feeds and nothing else', async () => {
     expect(after!.label).toContain('Blog')
     expect(after!.href).toMatch(/^\/?\?feed=/)
     expect(after!.starred).toBe(true) // sidebar marks it too
-    // The count rides along, so the home page answers "how much is waiting"
-    // without opening the feed.
-    expect(after!.count).toBe(120) // the fixture: 120 entries, every one unread
+    // The newest-unread age rides along, so the home page shows how fresh the
+    // unread backlog is without opening the feed.
+    expect(after!.age).toMatch(/^(now|\d+[mhdMy])$/)
 
     // A favorite with nothing unread is NOT listed — but the page must not
     // claim there are no favorites either. It has to say the real reason.
@@ -2378,13 +2386,6 @@ it('a reload from a stale cached document cannot resurrect read entries', async 
         'SELECT id FROM entries WHERE feed_id = ? AND read_at IS NOT NULL ORDER BY published_at LIMIT 1',
       )
       .get(feedId) as { id: string } | null
-    const unread = (
-      db.sqlite
-        .query('SELECT count(*) AS n FROM entries WHERE feed_id = ? AND read_at IS NULL')
-        .get(feedId) as {
-        n: number
-      }
-    ).n
     db.sqlite.close()
     expect(read).not.toBeNull()
 
@@ -2406,18 +2407,6 @@ it('a reload from a stale cached document cannot resurrect read entries', async 
     // The row the server knows is read must render read on the reloaded
     // document, not wait for an idle refresh or a scroll to correct it.
     expect(restoredClass).toContain('bg-gray-100')
-
-    // Force the panel read the way the idle poll does. The list must already
-    // agree with it; this is where the counter used to show the true number
-    // while the list kept saying "unread".
-    await view.click(`[data-testid="feed-panel"] a[href="/?feed=${feedId}"]`)
-    const count = (await view.evaluate(
-      until(`const a = document.querySelector('[data-testid="feed-panel"] a[href="/?feed=${feedId}"]')
-        const row = a && a.closest('li')
-        const c = row && row.querySelector('[data-testid="feed-count"]')
-        return c && c.textContent === '${unread}' ? c.textContent : 0`),
-    )) as string | number
-    expect(String(count)).toBe(String(unread))
 
     // The proxy must not have replayed the stale document at all.
     expect(proxy.hits()).toBe(0)
@@ -2496,100 +2485,35 @@ it('a mark-read is painted while the next page is still loading', async () => {
   }
 }, 60_000)
 
-it('the counter follows the card, before the server answers', async () => {
-  // The card and the sidebar are both optimistic guesses inside the mark action.
-  // The sidebar's guess is confirmed by `refresh(panel)` landing in the same
-  // transaction, so the number must move at once and must never bounce back.
+it('the sidebar shows newest-unread age and the top bar shows no unread count', async () => {
   const view = new Bun.WebView({ width: 1100, height: 800 })
+  const feedId = fixtureFeedId()
   try {
     await signIn(view)
     restoreUnread()
-    await openFeedView(view)
+    await openFeedView(view, feedId)
     await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 90'))
 
-    const report = (await view.evaluate(`(async () => {
-      const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-      const unread = (c) => !c.className.includes('bg-gray-100')
-      // The fixture feed's row: the sidebar holds feeds added by other tests.
-      const feedCount = () => {
-        for (const li of document.querySelectorAll('li')) {
-          const link = li.querySelector(':scope > a')
-          if (link && link.textContent.trim() === 'Blog') {
-            return Number(li.querySelector('[data-testid="feed-count"]')?.textContent ?? '0')
-          }
-        }
-        return -1
-      }
-
-      let writes = 0
-      let slow = 0
-      const realFetch = window.fetch
-      window.fetch = async (...args) => {
-        if (String(args[0]).includes('markRead') || String(args[0]).includes('markUnread')) {
-          writes++
-          if (slow) await sleep(slow)
-        }
-        return realFetch(...args)
-      }
-      const waitFor = async (predicate, timeout = 2000) => {
-        const start = performance.now()
-        while (performance.now() - start < timeout) {
-          if (predicate()) return Math.round(performance.now() - start)
-          await sleep(20)
-        }
-        return null
-      }
-
-      // Mark one card read, with the write deliberately slow.
-      const card = [...document.querySelectorAll('[data-entry-id]')].find(unread)
-      if (!card) return { error: 'no unread card' }
-      const before = feedCount()
-      const seen = []
-      const obs = new MutationObserver(() => seen.push(unread(card) ? 'unread' : 'read'))
-      obs.observe(card, { attributes: true, attributeFilter: ['class'] })
-
-      slow = 600
-      card.querySelector('button[aria-label="Mark read"]').click()
-      const cardMs = await waitFor(() => !unread(card))
-      const counterMs = await waitFor(() => feedCount() === before - 1)
-      await sleep(900)
-      const settled = feedCount()
-      obs.disconnect()
-
-      // Now the other direction: unread increments, again slowly.
-      const back = feedCount()
-      slow = 600
-      card.querySelector('button[aria-label="Mark unread"]').click()
-      const backCounterMs = await waitFor(() => feedCount() === back + 1)
-      const backCardMs = await waitFor(() => unread(card))
-      await sleep(900)
-
+    const report = (await view.evaluate(`(() => {
+      const a = document.querySelector('[data-testid="feed-panel"] a[href="/?feed=${feedId}"]')
+      const row = a && a.closest('li')
       return {
-        before, cardMs, counterMs, backCounterMs, backCardMs,
-        settled, final: feedCount(), writes,
-        cardTransitions: seen,
+        age: row?.querySelector('[data-testid="feed-age"]')?.textContent.trim() ?? '',
+        counts: document.querySelectorAll('[data-testid="feed-count"]').length,
+        topBarCount: document.querySelectorAll('[data-testid="feed-menu-count"]').length,
       }
-    })()`)) as Record<string, unknown>
-    console.log('optimistic counter:', JSON.stringify(report))
-
-    expect(report.cardMs).not.toBeNull()
-    expect(report.counterMs).not.toBeNull()
-    expect(report.cardMs as number).toBeLessThan(250)
-    expect(report.counterMs as number).toBeLessThan(250)
-    expect(report.settled).toBe((report.before as number) - 1)
-    expect(report.final).toBe(report.before)
-    expect(report.backCardMs as number).toBeLessThan(250)
-    expect(report.backCounterMs as number).toBeLessThan(250)
-    // The card went read and stayed read: no revert-and-repaint at the settle.
-    expect(report.cardTransitions).toEqual(['read'])
+    })()`)) as { age: string; counts: number; topBarCount: number }
+    expect(report.age).toMatch(/^(now|\d+[mhdMy])$/)
+    expect(report.counts).toBe(0)
+    expect(report.topBarCount).toBe(0)
   } finally {
     await view.close()
   }
 }, 60_000)
 
-it('a rejected mark-read puts the row and the counter back', async () => {
-  // Both the card and the sidebar are optimistic guesses. The framework owns
-  // them now, so a rejection reverts both without a manual rollback.
+it('a rejected mark-read puts the row back', async () => {
+  // The card is an optimistic guess. The framework owns it now, so a rejection
+  // reverts without a manual rollback.
   const view = new Bun.WebView({ width: 1100, height: 800 })
   try {
     await signIn(view)
@@ -2600,16 +2524,6 @@ it('a rejected mark-read puts the row and the counter back', async () => {
     const report = (await view.evaluate(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
       const unread = (c) => !c.className.includes('bg-gray-100')
-      // The fixture feed's row: the sidebar holds feeds added by other tests.
-      const feedCount = () => {
-        for (const li of document.querySelectorAll('li')) {
-          const link = li.querySelector(':scope > a')
-          if (link && link.textContent.trim() === 'Blog') {
-            return Number(li.querySelector('[data-testid="feed-count"]')?.textContent ?? '0')
-          }
-        }
-        return -1
-      }
       const waitFor = async (predicate, timeout = 3000) => {
         const start = performance.now()
         while (performance.now() - start < timeout) {
@@ -2629,7 +2543,6 @@ it('a rejected mark-read puts the row and the counter back', async () => {
 
       const card = [...document.querySelectorAll('[data-entry-id]')].find(unread)
       if (!card) return { error: 'no unread card' }
-      const before = feedCount()
 
       let becameRead = false
       const obs = new MutationObserver(() => { if (!unread(card)) becameRead = true })
@@ -2637,7 +2550,6 @@ it('a rejected mark-read puts the row and the counter back', async () => {
       card.querySelector('button[aria-label="Mark read"]').click()
 
       const reverted = await waitFor(() => becameRead && unread(card))
-      const counterReverted = await waitFor(() => feedCount() === before)
       obs.disconnect()
       // The banner renders after the row reverts: wait for it, or a fast revert
       // reads the message before it exists.
@@ -2645,14 +2557,12 @@ it('a rejected mark-read puts the row and the counter back', async () => {
       const banner = document.querySelector('[data-testid="write-error"]')
       const message = banner ? banner.textContent : null
       banner?.querySelector('button')?.click()
-      return { becameRead, reverted, counterReverted, message, before, after: feedCount() }
+      return { becameRead, reverted, message }
     })()`)) as Record<string, unknown>
     console.log('rejected mark-read:', JSON.stringify(report))
 
     expect(report.becameRead).toBe(true)
     expect(report.reverted).toBe(true)
-    expect(report.counterReverted).toBe(true)
-    expect(report.after).toBe(report.before)
     expect(String(report.message)).toContain('Could not mark that read')
   } finally {
     await view.close()
@@ -2794,13 +2704,13 @@ const loadAllRows = async (view: Bun.WebView): Promise<{ rows: number; total: nu
   return { rows: previous, total }
 }
 
-/** The unread count the sidebar shows for one feed. */
-const sidebarCount = async (view: Bun.WebView, feedId: string): Promise<number> =>
+/** The newest-unread age label the sidebar shows for one feed. */
+const sidebarAge = async (view: Bun.WebView, feedId: string): Promise<string> =>
   (await view.evaluate(`(() => {
     const a = document.querySelector('[data-testid="feed-panel"] a[href="/?feed=${feedId}"]')
-    const c = a && a.closest('li') && a.closest('li').querySelector('[data-testid="feed-count"]')
-    return c ? Number(c.textContent) : -1
-  })()`)) as number
+    const c = a && a.closest('li') && a.closest('li').querySelector('[data-testid="feed-age"]')
+    return c ? c.textContent.trim() : ''
+  })()`)) as string
 
 it('tapping the active feed re-opens the view, so read rows leave the screen', async () => {
   // Marking read deliberately leaves the row on screen ("a row you read cannot
@@ -3110,13 +3020,13 @@ it('coming back to the tab refreshes it at once, appending oldest-first arrivals
       until(`return document.getElementById('entry-${arrival}') ? 1 : 0`, 5_000),
     )) as number
     expect(appeared).toBe(1)
-    expect(await sidebarCount(view, feedId)).toBeGreaterThan(0)
+    expect(await sidebarAge(view, feedId)).toMatch(/^(now|\d+[mhdMy])$/)
   } finally {
     await view.close()
   }
 }, 60_000)
 
-it('a newest-first view takes the new count on return but leaves the list alone', async () => {
+it('a newest-first view refreshes the sidebar on return but leaves the list alone', async () => {
   restoreUnread()
   setFixturePrefs({ hideReadItems: true, sort: 'newest' })
   const feedId = fixtureFeedId()
@@ -3124,23 +3034,26 @@ it('a newest-first view takes the new count on return but leaves the list alone'
   try {
     await signIn(view)
     await openFeedView(view, feedId)
-    const before = await sidebarCount(view, feedId)
-    expect(before).toBeGreaterThan(0)
+    expect(await sidebarAge(view, feedId)).toMatch(/^(now|\d+[mhdMy])$/)
 
     const arrival = insertArrival('Newest arrival')
+    await view.evaluate(`(() => {
+      window.__panelReads = 0
+      const realFetch = window.fetch
+      window.fetch = (...args) => {
+        if (String(args[0]).includes('viewPanel')) window.__panelReads++
+        return realFetch(...args)
+      }
+      return true
+    })()`)
     // Wait out any visibilitychange the browser fired while the page settled.
     await Bun.sleep(1_100)
     await view.evaluate(`(document.dispatchEvent(new Event('visibilitychange')), true)`)
 
-    const count = (await view.evaluate(
-      until(
-        `const a = document.querySelector('[data-testid="feed-panel"] a[href="/?feed=${feedId}"]')
-         const c = a && a.closest('li') && a.closest('li').querySelector('[data-testid="feed-count"]')
-         return c && Number(c.textContent) === ${before + 1} ? Number(c.textContent) : 0`,
-        5_000,
-      ),
+    const reads = (await view.evaluate(
+      until(`return window.__panelReads > 0 ? window.__panelReads : 0`, 5_000),
     )) as number
-    expect(count).toBe(before + 1)
+    expect(reads).toBeGreaterThan(0)
     // Newest-first arrivals land at the top, where inserting would move the
     // reader: the list waits for an explicit re-open.
     expect(await view.evaluate(`document.getElementById('entry-${arrival}') ? 1 : 0`)).toBe(0)
@@ -3175,7 +3088,7 @@ it('a failed poll keeps the last sidebar snapshot and says it is offline', async
     )) as number
     expect(shown).toBe(1)
     // The snapshot is still there — a failed read is not a failed screen.
-    expect(await sidebarCount(view, feedId)).toBeGreaterThan(0)
+    expect(await sidebarAge(view, feedId)).toMatch(/^(now|\d+[mhdMy])$/)
 
     await view.evaluate(`(window.fetch = window.__realFetch, true)`)
     // The resume triggers debounce for a second; cross it before asking again.

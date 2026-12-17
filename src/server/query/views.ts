@@ -9,7 +9,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, sql, type SQL } from 'd
 import type { EntriesFilter } from '../../shared/filter'
 import type { CategoryCount, EntrySummary, FeedInfo, FeedPanelResult } from '../../shared/types'
 import { DEFAULT_HIDE_READ_ITEMS } from '../../shared/prefs'
-import type { CategoryId, EntryId, FeedId, UserId } from '../../shared/ids'
+import type { CategoryId, EntryId, EpochMs, FeedId, UserId } from '../../shared/ids'
 import type { ReaderHandle } from '../db'
 import { categories, entries, feedIcons, feeds } from '../db/schema'
 import { translateSearch } from './search'
@@ -303,7 +303,7 @@ export function writtenRows(db: Db, opts: { userId: UserId; ids: EntryId[] }): W
     }))
 }
 
-/** Sidebar snapshot: feeds, categories with totals, and per-feed unread counts. */
+/** Sidebar snapshot: feeds, categories, per-feed unread counts and newest unread times. */
 export function panel(
   db: Db,
   opts: { userId: UserId; hideEmptyFeeds: boolean; currentFeed?: FeedId | null },
@@ -328,7 +328,11 @@ export function panel(
     .all()
 
   const counterRows = db
-    .select({ feedId: entries.feedId, count: sql<number>`count(*)` })
+    .select({
+      feedId: entries.feedId,
+      count: sql<number>`count(*)`,
+      latestUnreadAt: sql<number | null>`max(${entries.publishedAt})`,
+    })
     .from(entries)
     .innerJoin(feeds, eq(entries.feedId, feeds.id))
     .where(and(eq(entries.userId, opts.userId), isNull(entries.readAt), isNull(entries.removedAt)))
@@ -336,10 +340,12 @@ export function panel(
     .all()
 
   const counters: Record<string, number> = {}
-  for (const row of counterRows) counters[row.feedId] = row.count
+  const latestByFeed: Record<string, number> = {}
+  for (const row of counterRows) {
+    counters[row.feedId] = row.count
+    if (row.latestUnreadAt !== null) latestByFeed[row.feedId] = row.latestUnreadAt
+  }
 
-  // Totals per category used to be computed here and never rendered: the sidebar
-  // sums the per-feed counters instead, so there is one definition of the number.
   const categoryRows = db
     .select()
     .from(categories)
@@ -361,6 +367,7 @@ export function panel(
     parsingErrorCount: f.parsingErrorCount,
     lastError: f.lastError,
     lastErrorAt: f.lastErrorAt,
+    latestUnreadAt: (latestByFeed[f.id] ?? null) as EpochMs | null,
     hasIcon: f.iconId !== null,
   })
 

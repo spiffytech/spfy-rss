@@ -407,6 +407,29 @@ test('counters share the list predicate exactly', () => {
   expect(p.categories).toHaveLength(1)
 })
 
+test("panel reports each feed's newest unread item time, ignoring read and removed rows", () => {
+  const { handle, userId, feedA, feedB, addEntry } = setup()
+  addEntry(newEntryId(epochMs(NOW + 10)), feedA, { publishedAt: NOW + 10_000 })
+  addEntry(newEntryId(epochMs(NOW + 11)), feedA, {
+    status: 'read',
+    publishedAt: NOW + 30_000,
+  })
+  addEntry(newEntryId(epochMs(NOW + 12)), feedA, {
+    status: 'removed',
+    publishedAt: NOW + 50_000,
+  })
+  const p = panel(handle.db, { userId, hideEmptyFeeds: false })
+  expect(p.feeds.find((f) => f.id === feedA)?.latestUnreadAt).toBe(epochMs(NOW + 10_000))
+  expect(p.feeds.find((f) => f.id === feedB)?.latestUnreadAt).toBe(epochMs(NOW))
+
+  // Everything read: the age clears rather than falling back to the newest item.
+  const unreadIds = view(handle.db, { userId, filter: {} }).map((r) => r.id)
+  markEntries(handle.db, { userId, entryIds: unreadIds, status: 'read' })
+  const cleared = panel(handle.db, { userId, hideEmptyFeeds: false })
+  expect(cleared.feeds.find((f) => f.id === feedA)?.latestUnreadAt).toBeNull()
+  expect(cleared.feeds.find((f) => f.id === feedB)?.latestUnreadAt).toBeNull()
+})
+
 test('markEntries touches exactly the passed ids and never removed rows', () => {
   const { handle, userId, stubId } = setup()
   const visible = view(handle.db, { userId, filter: {} }).map((r) => r.id)

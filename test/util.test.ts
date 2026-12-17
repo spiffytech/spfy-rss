@@ -60,7 +60,7 @@ describe('timeAgo', () => {
   })
 
   test('months and years', () => {
-    expect(timeAgo(Date.now() - 90 * 86_400_000)).toBe('3mo')
+    expect(timeAgo(Date.now() - 90 * 86_400_000)).toBe('3M')
     expect(timeAgo(Date.now() - 800 * 86_400_000)).toBe('2y')
   })
 

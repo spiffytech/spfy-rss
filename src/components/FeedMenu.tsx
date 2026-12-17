@@ -13,8 +13,8 @@ import { useReader } from '../lib/reader-context'
 const PANEL_ID = 'feed-menu'
 
 /**
- * The toolbar's "where am I" label turned into a menu: the current feed's name
- * and unread count, plus a popover holding everything you can do to this view.
+ * The toolbar's "where am I" label turned into a menu: the current feed's name,
+ * plus a popover holding everything you can do to this view.
  *
  * The panel is a modal <dialog>, which buys light dismiss (via backdrop tap),
  * Escape, focus restoration and immunity to ancestor overflow/clipping for free.
@@ -41,7 +41,6 @@ export const FeedMenu = () => {
     toggleAutoRead,
     toggleFavorite,
     toggleHideEmptyFeeds,
-    unreadCount,
     unsubscribe,
   } = r
   // A setting in its affirmative state (enabled, hidden) carries the accent
@@ -73,7 +72,6 @@ export const FeedMenu = () => {
     (r.panel.userPrefs.disabledAutoReadFeeds ?? []).includes(feedId() as FeedId)
 
   const title = createMemo(() => currentTitle())
-  const unread = createMemo(() => unreadCount())
   const viewMode = createMemo(() => effectiveViewMode())
 
   const isDesktop = () => matchMedia('(min-width: 48rem)').matches
@@ -245,14 +243,6 @@ export const FeedMenu = () => {
         onClick={openPanel}
       >
         <span class="min-w-0 flex-1 truncate font-medium">{title()}</span>
-        <Show when={unread() != null}>
-          <span
-            data-testid="feed-menu-count"
-            class="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent"
-          >
-            {unread()}
-          </span>
-        </Show>
         <Show when={searchActive()}>
           <span class="shrink-0 max-w-24 truncate text-xs text-muted" title={r.filter().search}>
             &#128269; {r.filter().search}

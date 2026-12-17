@@ -57,6 +57,8 @@ export type FeedInfo = {
   /** Latest failure message and when it happened; both null after a good fetch. */
   lastError: string | null
   lastErrorAt: EpochMs | null
+  /** Publish time of the newest unread entry; null when everything is read. */
+  latestUnreadAt: EpochMs | null
   /** Whether an icon exists. The URL is `/api/icons/<id>` — the client builds it. */
   hasIcon: boolean
 }

@@ -34,12 +34,7 @@ export const FeedPanel = () => {
 
   // Favorites first, then case-insensitive alphabetical order. Grouping below
   // preserves this order within Uncategorized and every folder.
-  /** A folder's total is the sum of the feed counts under it, not a separate number. */
-  const categoryUnread = (categoryId: string): number =>
-    (feedsByCategory().get(categoryId) ?? []).reduce(
-      (total, feed) => total + r.counterFor(feed.id),
-      0,
-    )
+  const ageLabel = (ms: number | null): string => (ms === null ? '' : timeAgo(ms))
 
   const sortedFeeds = createMemo(() =>
     [...r.panel.feeds].sort(
@@ -172,8 +167,8 @@ export const FeedPanel = () => {
       >
         <span class="flex-1 truncate">{props.feed.title}</span>
       </a>
-      {/* Right-hand cluster, left to right: fetch errors, favorite, unread
-          count (which the pencil replaces on hover). */}
+      {/* Right-hand cluster, left to right: fetch errors, favorite, newest
+          unread age (which the pencil replaces on hover). */}
       <span class="relative flex items-baseline gap-x-1 shrink-0">
         <Show when={props.feed.parsingErrorCount > 0}>
           <span
@@ -196,10 +191,10 @@ export const FeedPanel = () => {
           </span>
         </Show>
         <span
-          data-testid="feed-count"
+          data-testid="feed-age"
           class="text-xs text-gray-500 transition-opacity duration-150 group-hover:delay-250 group-hover:opacity-0"
         >
-          {r.counterFor(props.feed.id)}
+          {ageLabel(props.feed.latestUnreadAt)}
         </span>
         <button
           type="button"
@@ -295,22 +290,14 @@ export const FeedPanel = () => {
                     >
                       <RenameEditor onCancel={cancelRename} onSave={() => void saveRename()} />
                     </Show>
-                    <span class="relative flex items-baseline gap-x-1 shrink-0">
-                      <span
-                        data-testid="feed-count"
-                        class="text-xs text-gray-500 transition-opacity duration-150 group-hover:delay-250 group-hover:opacity-0"
-                      >
-                        {categoryUnread(category.id)}
-                      </span>
-                      <button
-                        type="button"
-                        title="Rename folder"
-                        class="absolute inset-y-0 right-0 text-xs text-gray-500 opacity-0 transition-opacity duration-150 group-hover:delay-250 group-hover:opacity-100 hover:text-gray-900 px-0.5 cursor-pointer"
-                        onClick={() => startRename(category.id, category.title)}
-                      >
-                        ✎
-                      </button>
-                    </span>
+                    <button
+                      type="button"
+                      title="Rename folder"
+                      class="shrink-0 text-xs text-gray-500 opacity-0 transition-opacity duration-150 group-hover:delay-250 group-hover:opacity-100 hover:text-gray-900 px-0.5 cursor-pointer"
+                      onClick={() => startRename(category.id, category.title)}
+                    >
+                      ✎
+                    </button>
                   </div>
                   <ul class="ml-3">
                     <For each={feedsByCategory().get(category.id) ?? []}>

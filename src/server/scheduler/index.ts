@@ -54,6 +54,7 @@ import {
   type FeedScheduleState,
 } from './model'
 import { notify } from './notify'
+import { reportError } from '../observability'
 import { renewDue } from '../websub'
 
 /**
@@ -246,7 +247,7 @@ export function startScheduler(opts?: {
         { id: feed.id, target: epochMs(target), expectedCheckedAt: row.checkedAt },
       ])
     } catch (e) {
-      console.error('scheduler: post-fetch plan failed', e)
+      reportError(e, { task: 'scheduler post-fetch plan', feedId: feed.id })
     }
   }
 
@@ -270,7 +271,7 @@ export function startScheduler(opts?: {
         if (result.kind === 'ok') progress = result.inserted > 0 ? 'delivered' : 'empty'
         else if (result.kind === 'not-modified') progress = 'empty'
       } catch (e) {
-        console.error('scheduler: fetch failed', feed.id, e)
+        reportError(e, { task: 'scheduler feed fetch', feedId: feed.id })
       } finally {
         inFlight.delete(feed.id)
         hostsInFlight.delete(host)
@@ -312,7 +313,7 @@ export function startScheduler(opts?: {
             console.log(`websub: renew sweep renewed=${renewed} failed=${failed}`)
           }
         })
-        .catch((error) => console.error('websub: renew sweep failed', error))
+        .catch((error) => reportError(error, { task: 'websub renew sweep' }))
     }
 
     // Fetch pass first: `next_check_at IS NULL` means due, and a fetch that
@@ -399,7 +400,7 @@ export function startScheduler(opts?: {
       await withTimeout(Promise.resolve().then(tick), TICK_TIMEOUT_MS, 'scheduler tick timed out')
       markTick(true)
     } catch (e) {
-      console.error('scheduler: tick failed', e)
+      reportError(e, { task: 'scheduler tick' })
       markTick(false, String(e))
       void notify(config.ntfyUrl, 'reader scheduler tick failed', String(e))
     }

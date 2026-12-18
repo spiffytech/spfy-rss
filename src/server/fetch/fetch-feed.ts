@@ -18,6 +18,7 @@ import { entries, feeds } from '../db/schema'
 import { syncEntrySearch, type SearchRow } from '../db/search-sync'
 import { estimateReadingTime } from '../reader/reading-time'
 import { parseFeedBody, type ParsedItem } from './parse'
+import { reportError } from '../observability'
 import { ensureSubscribed } from '../websub'
 import type { FetchOutcome } from './transport'
 import { fetchFeed } from './transport'
@@ -138,7 +139,7 @@ export function ingestFeedOutcome(opts: {
     linkHeader: outcome.linkHeader,
     xml: outcome.body,
     now,
-  }).catch(() => {})
+  }).catch((error) => reportError(error, { task: 'websub subscribe', feedId: opts.feedId }))
 
   const counts = sqlite.transaction(() => {
     let inserted = 0
@@ -279,7 +280,9 @@ export async function fetchAndIngest(opts: {
         // them a few polls at a time rather than bursting YouTube.
         limit: 50,
         delayMs: 100,
-      }).catch(() => {})
+      }).catch((error) =>
+        reportError(error, { task: 'youtube duration backfill', feedId: opts.feedId }),
+      )
     }
     const siteOrigin = safeOrigin(result.siteUrl ?? feed.siteUrl ?? feed.feedUrl)
     await ensureFeedIcon({

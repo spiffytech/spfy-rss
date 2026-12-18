@@ -8,6 +8,7 @@ import { feedIcons, feeds, icons } from './server/db/schema'
 import { fetchAndIngest } from './server/fetch/fetch-feed'
 import { MAX_FEED_BYTES } from './server/fetch/transport'
 import { livenessReport, schedulerReport, type HealthReport } from './server/health'
+import { reportError } from './server/observability'
 import { readCappedBytes } from './server/http-body'
 import { loadSchedulerConfig } from './server/scheduler/config'
 import { readHeartbeat } from './server/scheduler/heartbeat'
@@ -245,7 +246,7 @@ const webSubResponse = async (request: Request, url: URL): Promise<Response> => 
       // every timeout. A failed fetch is not the hub's problem either — the
       // poller catches whatever we missed.
       void fetchAndIngest({ handle: db, feedId: feed.id }).catch((error) =>
-        console.error('websub: notification fetch failed', JSON.stringify(feed.title), error),
+        reportError(error, { task: 'websub notification fetch', feedId: feed.id }),
       )
       console.log('websub: notification', JSON.stringify(feed.title), `${bytes.byteLength}B`)
     } else {

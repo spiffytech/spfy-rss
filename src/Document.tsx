@@ -18,6 +18,11 @@ export default function Document(props: { children?: JSX.Element }) {
         <title>spfy rss</title>
         <meta name="description" content="A focused, self-hosted RSS reader." />
         <meta name="theme-color" content="#0e7490" />
+        {process.env.HONEYBADGER_API_KEY && (
+          // The project ingestion key is public by design; the browser client
+          // needs it, and only configured servers emit it.
+          <meta name="honeybadger-api-key" content={process.env.HONEYBADGER_API_KEY} />
+        )}
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-title" content="spfy rss" />

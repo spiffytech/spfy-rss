@@ -1,4 +1,5 @@
 import { appDb } from './server/db-app'
+import { configureErrorReporting, reportError } from './server/observability'
 import { startScheduler as launchScheduler } from './server/scheduler'
 
 /**
@@ -12,6 +13,8 @@ import { startScheduler as launchScheduler } from './server/scheduler'
 const g = globalThis as typeof globalThis & { __readerSchedulerStop?: (() => void) | null }
 
 export const startScheduler = (): void => {
+  configureErrorReporting()
+
   // Guarded so an accidental double call (a reload, a second entry) cannot
   // stack loops; the second caller is a no-op rather than an error.
   if (g.__readerSchedulerStop !== undefined) return
@@ -22,7 +25,7 @@ export const startScheduler = (): void => {
     // already said why — do not announce it as running.
     if (g.__readerSchedulerStop) console.log('Feed scheduler running')
   } catch (error) {
-    console.error('scheduler: failed to start', error)
+    reportError(error, { task: 'scheduler start' })
     g.__readerSchedulerStop = null
     return
   }

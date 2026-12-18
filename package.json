@@ -31,6 +31,7 @@
     "db:generate": "drizzle-kit generate && bun run scripts/generate-migrations.ts && bun fmt src/server/db/migrations.generated.ts"
   },
   "dependencies": {
+    "@honeybadger-io/js": "^6.17.4",
     "@solidjs/router": "^2.0.1",
     "@solidjs/web": "^2.0.5",
     "dompurify": "^3.5.1",
@@ -41,6 +42,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@honeybadger-io/rollup-plugin": "^5.11.1",
     "@hughescr/stryker-bun-runner": "^1.8.3",
     "@solidjs/vite-plugin": "^3.0.1",
     "@stryker-mutator/core": "^10.1.1",

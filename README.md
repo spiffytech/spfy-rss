@@ -57,6 +57,7 @@ Environment (all documented, with defaults, in `.env.example`):
 | `SCHEDULER_MAX_TICK_AGE_MINUTES`              | `/health/scheduler` 503 threshold (5).                                               |
 | `POLLING_PARSING_ERROR_LIMIT`                 | Skip feeds at/above this error streak (0 = never).                                   |
 | `MINIFLUX_SCHEDULER_NTFY_URL`                 | Legacy alias of `SCHEDULER_NTFY_URL` (ntfy topic for scheduler alerts; empty = off). |
+| `HONEYBADGER_API_KEY`                         | Honeybadger project ingestion key; empty disables server and browser error reporting. |
 
 ## Run
 
@@ -87,9 +88,13 @@ created on first run and git-ignored.
 ## Deploy
 
 `Dockerfile` builds the compiled single-file binary and ships it on distroless;
-compose supplies `SESSION_SECRET`, `READER_PUBLIC_URL` and the volume that backs
-`/data`. The binary also carries maintenance subcommands: `healthcheck`,
-`set-password <username>` (password on stdin), and `backfill-youtube-duration`.
+compose supplies `SESSION_SECRET`, `READER_PUBLIC_URL`, `HONEYBADGER_API_KEY` and
+the volume that backs `/data`. With `HONEYBADGER_API_KEY` present, production
+builds upload browser source maps and record the deploy, while the running
+container reads the key from its environment and exposes the same public
+ingestion key to the browser client. The binary also carries maintenance
+subcommands: `healthcheck`, `set-password <username>` (password on stdin), and
+`backfill-youtube-duration`.
 
 The app fetches what feeds point at (feed URLs and their redirects, feed-declared
 icons, WebSub hubs) and refuses anything that is not http(s) on a public address,

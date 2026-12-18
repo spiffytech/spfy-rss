@@ -9,6 +9,7 @@
 import { startScheduler } from '../startup'
 import { sessionSecret } from './auth'
 import { rememberSocketIp } from './client-ip'
+import { configureErrorReporting, installServerErrorReporting, reportError } from './observability'
 import { withSecurityHeaders } from './security-headers'
 import type { StaticAssets } from './static-assets'
 
@@ -25,6 +26,9 @@ export const serverPort = (): number => Number(process.env.PORT ?? 5173)
 export const startServer = ({ fetch, staticAssets }: StartServerOptions): void => {
   const port = serverPort()
 
+  configureErrorReporting()
+  installServerErrorReporting()
+
   // Every request signs or reads a session cookie, so a missing SESSION_SECRET
   // would otherwise 500 even /health. Read it now and fail at boot instead.
   sessionSecret()
@@ -38,7 +42,14 @@ export const startServer = ({ fetch, staticAssets }: StartServerOptions): void =
       const { pathname } = new URL(request.url)
       // Static files bypass middleware entirely, so the headers every response
       // carries are applied here as well.
-      return withSecurityHeaders((await staticAssets(pathname)) ?? (await fetch(request)))
+      try {
+        return withSecurityHeaders((await staticAssets(pathname)) ?? (await fetch(request)))
+      } catch (error) {
+        if (!(error instanceof Response)) {
+          reportError(error, { task: 'http request', method: request.method, path: pathname })
+        }
+        throw error
+      }
     },
   })
 

@@ -22,6 +22,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import type { Database } from 'bun:sqlite'
 import { and, eq } from 'drizzle-orm'
+import * as v from 'valibot'
 
 import {
   epochMs,
@@ -62,7 +63,7 @@ export type LoadReport = {
   skipped: { orphanEntries: number; orphanTombstones: number; orphanPrefs: number }
 }
 
-type RowSchema<T> = { parse(value: unknown): T }
+type RowSchema<T> = v.BaseSchema<unknown, T, v.BaseIssue<unknown>>
 
 function readRows<T>(dumpDir: string, table: string, schema: RowSchema<T>): T[] {
   const path = join(dumpDir, `${table}.jsonl`)
@@ -70,7 +71,7 @@ function readRows<T>(dumpDir: string, table: string, schema: RowSchema<T>): T[] 
   return readFileSync(path, 'utf8')
     .split('\n')
     .filter((line) => line.length > 0)
-    .map((line) => schema.parse(JSON.parse(line)))
+    .map((line) => v.parse(schema, JSON.parse(line)))
 }
 
 export function loadFromDump(opts: {

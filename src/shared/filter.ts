@@ -4,22 +4,22 @@
  * integers and the search status toggle the plan added (the Miniflux
  * unread/read bucket split dies with the Miniflux API).
  */
-import { z } from 'zod'
+import * as v from 'valibot'
 
-export const zodEntriesFilter = z.object({
-  feedId: z.string().optional(),
-  categoryId: z.string().optional(),
-  starred: z.boolean().optional(),
-  search: z.string().optional(),
+export const entriesFilter = v.object({
+  feedId: v.optional(v.string()),
+  categoryId: v.optional(v.string()),
+  starred: v.optional(v.boolean()),
+  search: v.optional(v.string()),
   /** Search scope: both read states (old behavior) or unread-only. */
-  searchStatus: z.enum(['all', 'unread']).optional(),
+  searchStatus: v.optional(v.picklist(['all', 'unread'])),
   /** Presentation only (from per-feed prefs at the client): show read items. */
-  hideReadItems: z.boolean().optional(),
+  hideReadItems: v.optional(v.boolean()),
   /** Presentation order ('oldest' default; 'newest' reverses). */
-  sort: z.enum(['oldest', 'newest']).optional(),
+  sort: v.optional(v.picklist(['oldest', 'newest'])),
 })
 
-export type EntriesFilter = z.infer<typeof zodEntriesFilter>
+export type EntriesFilter = v.InferOutput<typeof entriesFilter>
 
 /**
  * The feed/folder/section a search is currently confined to, or null for a

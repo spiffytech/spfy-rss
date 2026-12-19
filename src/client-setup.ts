@@ -9,8 +9,7 @@ import Honeybadger from '@honeybadger-io/js'
 
 import { BUILD_ID } from './shared/build'
 
-const apiKey = document.querySelector<HTMLMetaElement>('meta[name="honeybadger-api-key"]')
-  ?.content
+const apiKey = document.querySelector<HTMLMetaElement>('meta[name="honeybadger-api-key"]')?.content
 
 if (apiKey) {
   Honeybadger.configure({

@@ -25,7 +25,10 @@ test('srcset parsing keeps commas inside URLs and drops unsafe candidates', () =
   expect(resolveSrcset(substack, FEED_BASE)).toBe(substack)
 
   expect(
-    resolveSrcset('/small.png 1x, https://cdn.example/large.png 2x, javascript:alert(4) 3x', FEED_BASE),
+    resolveSrcset(
+      '/small.png 1x, https://cdn.example/large.png 2x, javascript:alert(4) 3x',
+      FEED_BASE,
+    ),
   ).toBe('https://example.com/small.png 1x, https://cdn.example/large.png 2x')
 })
 

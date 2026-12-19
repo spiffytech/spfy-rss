@@ -7,11 +7,11 @@
  *  - nothing is exported without `authed()` except the session functions
  *    (login, logout, register) and the signup-config probe, because `/_server`
  *    is a public endpoint;
- *  - arguments are validated with zod, because a typed signature says nothing
+ *  - arguments are validated with valibot, because a typed signature says nothing
  *    about what the wire actually carried.
  */
 import { and, eq } from 'drizzle-orm'
-import { z } from 'zod'
+import * as v from 'valibot'
 
 import {
   authed,
@@ -48,7 +48,7 @@ import {
   VIEW_PAGE_SIZE,
 } from '../server/query/views'
 import { epochMs, newUserId, type CategoryId, type EntryId, type FeedId } from '../shared/ids'
-import { zodEntriesFilter, type EntriesFilter } from '../shared/filter'
+import { entriesFilter, type EntriesFilter } from '../shared/filter'
 import {
   DEFAULT_HIDE_EMPTY_FEEDS,
   resolveViewFilter,
@@ -64,10 +64,13 @@ const db = () => appDb().db
 // ---- Session (the only unauthenticated exports) ----
 
 export const login = guarded(async (username: string, password: string) => {
-  const parsed = parse(z.object({ username: z.string().min(1), password: z.string().min(1) }), {
-    username,
-    password,
-  })
+  const parsed = parse(
+    v.object({
+      username: v.pipe(v.string(), v.minLength(1)),
+      password: v.pipe(v.string(), v.minLength(1)),
+    }),
+    { username, password },
+  )
   const ip = clientIp(requestEvent().request)
   const retryAfterMs = loginLimiter.retryAfterMs(parsed.username, ip)
   if (retryAfterMs > 0) throw new HttpError(429, 'too many sign-in attempts')
@@ -92,14 +95,15 @@ export const logout = guarded(async () => {
 /** What the login page needs to decide whether to show the signup link. */
 export const signupConfig = guarded(async () => ({ enabled: signupOpen(appDb()) }))
 
-const signupSchema = z.object({
-  username: z
-    .string()
-    .trim()
-    .min(1)
-    .max(64)
-    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/, 'letters, digits, dot, dash and underscore only'),
-  password: z.string().min(8).max(256),
+const signupSchema = v.object({
+  username: v.pipe(
+    v.string(),
+    v.trim(),
+    v.minLength(1),
+    v.maxLength(64),
+    v.regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/, 'letters, digits, dot, dash and underscore only'),
+  ),
+  password: v.pipe(v.string(), v.minLength(8), v.maxLength(256)),
 })
 
 /**
@@ -147,17 +151,18 @@ export const register = guarded(async (username: unknown, password: unknown) => 
 
 // ---- Reads ----
 
-const cursorSchema = z
-  .object({
-    publishedAt: z.number(),
-    id: z.string(),
-    // The term count of a relaxed search's last row: present only on cursors
-    // that continue one. A number, so a counted ordering cannot be forged by
-    // a fractional value.
-    matched: z.number().int().positive().optional(),
-  })
-  .nullish()
-  .transform((cursor) =>
+const cursorSchema = v.pipe(
+  v.nullish(
+    v.object({
+      publishedAt: v.number(),
+      id: v.string(),
+      // The term count of a relaxed search's last row: present only on cursors
+      // that continue one. A number, so a counted ordering cannot be forged by
+      // a fractional value.
+      matched: v.optional(v.pipe(v.number(), v.integer(), v.gtValue(0))),
+    }),
+  ),
+  v.transform((cursor) =>
     cursor
       ? {
           publishedAt: epochMs(cursor.publishedAt),
@@ -165,7 +170,8 @@ const cursorSchema = z
           ...(cursor.matched === undefined ? {} : { matched: cursor.matched }),
         }
       : null,
-  )
+  ),
+)
 
 /**
  * One round trip for the reading view's first paint: entries, sidebar, and the
@@ -182,7 +188,7 @@ export const viewEntries = authed(
   async ({ user }, filter: EntriesFilter, cursor: unknown, limit?: number) => {
     const handle = db()
     const feedPrefs = getAllFeedPrefs(handle, user.id)
-    const resolved = resolveViewFilter(parse(zodEntriesFilter, filter ?? {}), feedPrefs)
+    const resolved = resolveViewFilter(parse(entriesFilter, filter ?? {}), feedPrefs)
     const at = parse(cursorSchema, cursor ?? null)
     return {
       ...queryView(handle, {
@@ -202,7 +208,7 @@ export const viewEntries = authed(
  * snapshot, not a read archive.
  */
 export const viewRecentReads = authed(async ({ user }, filter: EntriesFilter) => {
-  const parsed = parse(zodEntriesFilter, filter ?? {})
+  const parsed = parse(entriesFilter, filter ?? {})
   return {
     entries: queryRecentReads(db(), {
       userId: user.id,
@@ -231,12 +237,12 @@ export const viewPanel = authed(async ({ user }, currentFeed: FeedId | null) => 
 
 // ---- Mutations ----
 
-const entryIds = z.array(z.string()).min(1).max(500)
+const entryIds = v.pipe(v.array(v.string()), v.minLength(1), v.maxLength(500))
 
 /** Mark exactly these rows read. Answers with what it wrote, for the client to
  *  apply in place — a mark-read must not re-read the window it is showing. */
 export const markRead = authed(async ({ user }, ids: unknown) => {
-  const parsed = parse(z.object({ ids: entryIds }), { ids })
+  const parsed = parse(v.object({ ids: entryIds }), { ids })
   const handle = db()
   markEntries(handle, {
     userId: user.id,
@@ -249,7 +255,7 @@ export const markRead = authed(async ({ user }, ids: unknown) => {
 
 /** The other direction, as its own intent: the wire carries no status flag. */
 export const markUnread = authed(async ({ user }, ids: unknown) => {
-  const parsed = parse(z.object({ ids: entryIds }), { ids })
+  const parsed = parse(v.object({ ids: entryIds }), { ids })
   const handle = db()
   markEntries(handle, {
     userId: user.id,
@@ -261,7 +267,10 @@ export const markUnread = authed(async ({ user }, ids: unknown) => {
 })
 
 export const setStar = authed(async ({ user }, id: unknown, starred: unknown) => {
-  const parsed = parse(z.object({ id: z.string().min(1), starred: z.boolean() }), { id, starred })
+  const parsed = parse(v.object({ id: v.pipe(v.string(), v.minLength(1)), starred: v.boolean() }), {
+    id,
+    starred,
+  })
   const handle = db()
   setStarredInDb(handle, {
     userId: user.id,
@@ -270,21 +279,17 @@ export const setStar = authed(async ({ user }, id: unknown, starred: unknown) =>
   })
   return writtenRowsFromDb(handle, { userId: user.id, ids: [parsed.id as EntryId] })
 })
-const feedPatchSchema = z
-  .object({
-    viewMode: z.enum(['expanded', 'list']).optional(),
-    sort: z.enum(['oldest', 'newest']).optional(),
-    hideReadItems: z.boolean().optional(),
-    favorite: z.boolean().optional(),
-  })
-  .strict()
+const feedPatchSchema = v.strictObject({
+  viewMode: v.optional(v.picklist(['expanded', 'list'])),
+  sort: v.optional(v.picklist(['oldest', 'newest'])),
+  hideReadItems: v.optional(v.boolean()),
+  favorite: v.optional(v.boolean()),
+})
 
-const userPatchSchema = z
-  .object({
-    hideEmptyFeeds: z.boolean().optional(),
-    disabledAutoReadFeeds: z.array(z.string()).optional(),
-  })
-  .strict()
+const userPatchSchema = v.strictObject({
+  hideEmptyFeeds: v.optional(v.boolean()),
+  disabledAutoReadFeeds: v.optional(v.array(v.string())),
+})
 
 /** Per-feed view prefs (feedId given) or per-account prefs (omitted). */
 export const setPrefs = authed(
@@ -306,20 +311,18 @@ export const setPrefs = authed(
   },
 )
 
-const titleSchema = z.string().trim().min(1).max(500)
+const titleSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(500))
 
 const folderFields = {
-  categoryId: z.string().max(64).nullable().optional(),
-  newCategoryTitle: z.string().trim().min(1).max(500).optional(),
+  categoryId: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(64)))),
+  newCategoryTitle: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(500))),
 }
 
-const addFeedSchema = z
-  .object({
-    url: z.string().trim().min(1).max(2048),
-    title: z.string().trim().max(500).optional(),
-    ...folderFields,
-  })
-  .strict()
+const addFeedSchema = v.strictObject({
+  url: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2048)),
+  title: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(500))),
+  ...folderFields,
+})
 
 export const addFeed = authed(async ({ user }, input: unknown) => {
   const parsed = parse(addFeedSchema, input)
@@ -332,14 +335,12 @@ export const addFeed = authed(async ({ user }, input: unknown) => {
   })
 })
 
-const editFeedSchema = z
-  .object({
-    feedId: z.string().min(1).max(64),
-    title: z.string().trim().min(1).max(500).optional(),
-    feedUrl: z.string().trim().min(1).max(2048).optional(),
-    ...folderFields,
-  })
-  .strict()
+const editFeedSchema = v.strictObject({
+  feedId: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
+  title: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(500))),
+  feedUrl: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2048))),
+  ...folderFields,
+})
 
 export const editFeed = authed(async ({ user }, input: unknown) => {
   const parsed = parse(editFeedSchema, input)
@@ -365,7 +366,7 @@ export const renameCategory = authed(async ({ user }, categoryId: CategoryId, ti
 })
 
 export const importOpml = authed(async ({ user }, text: unknown) => {
-  const body = parse(z.string().min(1).max(5_000_000), text)
+  const body = parse(v.pipe(v.string(), v.minLength(1), v.maxLength(5_000_000)), text)
   return importOpmlFile(appDb(), { userId: user.id, text: body })
 })
 

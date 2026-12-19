@@ -9,6 +9,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import * as v from 'valibot'
 
 import type { ReaderHandle } from '../db'
 import { categories, entries, feeds, icons, users } from '../db/schema'
@@ -33,13 +34,17 @@ export type VerifyReport = {
   perFeedMismatches: { feedUrl: string; source: number; db: number }[]
 }
 
-function readRows<T>(dumpDir: string, table: string, schema: { parse(value: unknown): T }): T[] {
+function readRows<T>(
+  dumpDir: string,
+  table: string,
+  schema: v.BaseSchema<unknown, T, v.BaseIssue<unknown>>,
+): T[] {
   const path = join(dumpDir, `${table}.jsonl`)
   if (!existsSync(path)) return []
   return readFileSync(path, 'utf8')
     .split('\n')
     .filter((line) => line.length > 0)
-    .map((line) => schema.parse(JSON.parse(line)))
+    .map((line) => v.parse(schema, JSON.parse(line)))
 }
 
 export function verifyImport(opts: { handle: ReaderHandle; dumpDir: string }): VerifyReport {

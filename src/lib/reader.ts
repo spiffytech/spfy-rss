@@ -54,7 +54,7 @@ const POLL_MS = 60_000
 /** Must match the server's `entryIds` cap in `markRead` / `markUnread`. */
 const WRITE_BATCH_MAX = 500
 
-/** Split a write into calls the server accepts (its zod cap). */
+/** Split a write into calls the server accepts (its valibot cap). */
 const chunks = <T>(items: T[], size: number): T[][] => {
   const out: T[][] = []
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))

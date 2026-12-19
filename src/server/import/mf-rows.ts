@@ -7,7 +7,7 @@
  * converts Date → number), bytea is `{"$bytes": "<base64>"}`, text[] is a
  * plain JSON array.
  */
-import { z } from 'zod'
+import * as v from 'valibot'
 
 import type { EntryStatus } from '../../shared/ids'
 
@@ -20,84 +20,72 @@ export function normalizeStatus(status: string | null | undefined): EntryStatus 
   return status === 'read' ? 'read' : status === 'removed' ? 'removed' : 'unread'
 }
 
-const ts = z.number().nullable().optional()
-const int = z.number().nullable().optional()
+const ts = v.optional(v.nullable(v.number()))
+const int = v.optional(v.nullable(v.number()))
 
-export const mfUser = z
-  .object({
-    id: z.number(),
-    username: z.string(),
-    created_at: ts,
-  })
-  .passthrough()
+export const mfUser = v.looseObject({
+  id: v.number(),
+  username: v.string(),
+  created_at: ts,
+})
 
-export const mfCategory = z
-  .object({
-    id: z.number(),
-    user_id: z.number(),
-    title: z.string(),
-    created_at: ts,
-  })
-  .passthrough()
+export const mfCategory = v.looseObject({
+  id: v.number(),
+  user_id: v.number(),
+  title: v.string(),
+  created_at: ts,
+})
 
-export const mfFeed = z
-  .object({
-    id: z.number(),
-    user_id: z.number(),
-    category_id: z.number(),
-    title: z.string(),
-    feed_url: z.string(),
-    site_url: z.string().nullable().optional(),
-    etag_header: z.string().nullable().optional(),
-    last_modified_header: z.string().nullable().optional(),
-    checked_at: ts,
-    parsing_error_count: int,
-    created_at: ts,
-  })
-  .passthrough()
+export const mfFeed = v.looseObject({
+  id: v.number(),
+  user_id: v.number(),
+  category_id: v.number(),
+  title: v.string(),
+  feed_url: v.string(),
+  site_url: v.optional(v.nullable(v.string())),
+  etag_header: v.optional(v.nullable(v.string())),
+  last_modified_header: v.optional(v.nullable(v.string())),
+  checked_at: ts,
+  parsing_error_count: int,
+  created_at: ts,
+})
 
-export const mfEntry = z
-  .object({
-    id: z.number(),
-    user_id: z.number(),
-    feed_id: z.number(),
-    hash: z.string(),
-    title: z.string().nullable().optional(),
-    url: z.string().nullable().optional(),
-    author: z.string().nullable().optional(),
-    content: z.string().nullable().optional(),
-    published_at: z.number(),
-    created_at: ts,
-    changed_at: ts,
-    status: z.string().nullable().optional(),
-    starred: z.boolean().nullable().optional(),
-    reading_time: int,
-    tags: z.array(z.string()).nullable().optional(),
-  })
-  .passthrough()
+export const mfEntry = v.looseObject({
+  id: v.number(),
+  user_id: v.number(),
+  feed_id: v.number(),
+  hash: v.string(),
+  title: v.optional(v.nullable(v.string())),
+  url: v.optional(v.nullable(v.string())),
+  author: v.optional(v.nullable(v.string())),
+  content: v.optional(v.nullable(v.string())),
+  published_at: v.number(),
+  created_at: ts,
+  changed_at: ts,
+  status: v.optional(v.nullable(v.string())),
+  starred: v.optional(v.nullable(v.boolean())),
+  reading_time: int,
+  tags: v.optional(v.nullable(v.array(v.string()))),
+})
 
-export const mfIcon = z
-  .object({
-    id: z.number(),
-    mime_type: z.string(),
-    content: z.object({ $bytes: z.string() }),
-  })
-  .passthrough()
+export const mfIcon = v.looseObject({
+  id: v.number(),
+  mime_type: v.string(),
+  content: v.object({ $bytes: v.string() }),
+})
 
-export const mfFeedIcon = z.object({ feed_id: z.number(), icon_id: z.number() }).passthrough()
+export const mfFeedIcon = v.looseObject({ feed_id: v.number(), icon_id: v.number() })
 
-export const mfTombstone = z
-  .object({
-    feed_id: z.number(),
-    hash: z.string(),
-    deleted_at: ts,
-  })
-  .passthrough()
+export const mfTombstone = v.looseObject({
+  feed_id: v.number(),
+  hash: v.string(),
+  deleted_at: ts,
+})
 
-export type MfUser = z.infer<typeof mfUser>
-export type MfCategory = z.infer<typeof mfCategory>
-export type MfFeed = z.infer<typeof mfFeed>
-export type MfEntry = z.infer<typeof mfEntry>
-export type MfIcon = z.infer<typeof mfIcon>
-export type MfFeedIcon = z.infer<typeof mfFeedIcon>
-export type MfTombstone = z.infer<typeof mfTombstone>
+export type MfUser = v.InferOutput<typeof mfUser>
+export type MfCategory = v.InferOutput<typeof mfCategory>
+export type MfFeed = v.InferOutput<typeof mfFeed>
+export type MfEntry = v.InferOutput<typeof mfEntry>
+export type MfIcon = v.InferOutput<typeof mfIcon>
+export type MfFeedIcon = v.InferOutput<typeof mfFeedIcon>
+export type MfTombstone = v.InferOutput<typeof mfTombstone>

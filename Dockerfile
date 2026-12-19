@@ -1,7 +1,7 @@
 # Reader: single compiled Bun executable serving Solid SSR, RPC, and the scheduler.
 # Build from the repository root; see .dockerignore.
 
-FROM oven/bun:1.4.5 AS builder
+FROM oven/bun:1.5.0 AS builder
 # The project ingestion key is public (browser apps ship it); the builder only
 # needs it to upload source maps and report the deploy. The final image gets it
 # at runtime from the environment, never from this build arg.

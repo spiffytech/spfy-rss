@@ -72,8 +72,7 @@ export async function blockedUrlReason(rawUrl: string): Promise<string | null> {
     return `host ${host} does not resolve`
   }
   for (const { address } of addresses) {
-    if (!isPublicAddress(address))
-      return `host ${host} resolves to ${address}, which is not public`
+    if (!isPublicAddress(address)) return `host ${host} resolves to ${address}, which is not public`
   }
   return null
 }

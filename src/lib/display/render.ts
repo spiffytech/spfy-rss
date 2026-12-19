@@ -13,12 +13,7 @@
  */
 import DOMPurify from 'dompurify'
 
-import {
-  allowedAttributesFor,
-  POLICY,
-  toDomPurifyConfig,
-  toSanitizerConfig,
-} from './policy'
+import { allowedAttributesFor, POLICY, toDomPurifyConfig, toSanitizerConfig } from './policy'
 import { usesAddImageTitle } from './rewrites'
 import { resolveSafeUrl, resolveSrcset } from './urls'
 import { formatVideoDuration, parseVideoTimeLabel, parseYouTubeUrl } from './youtube'

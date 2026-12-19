@@ -718,9 +718,7 @@ it('display pipeline sanitizes hostile HTML in a real browser', async () => {
     expect(report.titleXss).toBe(false)
     // Tags: the feed's own words, inline on the byline as text. A hostile one
     // creates nothing, and the fifth becomes a count instead of a fifth label.
-    expect(report.tagText).toBe(
-      'notes, link, book, <img src=x onerror="window.__tagXss=1"> +1',
-    )
+    expect(report.tagText).toBe('notes, link, book, <img src=x onerror="window.__tagXss=1"> +1')
     expect(report.tagImg).toBe(false)
     expect(report.tagXss).toBe(false)
     expect(report.linkHref).toBe('https://example.com/relative') // relative → absolute against feed base
@@ -2535,11 +2533,14 @@ it('relative-time labels refresh when the tab resumes', async () => {
       return true
     })()`)
     const after = (await view.evaluate(
-      until(`const a = document.querySelector('[data-testid="feed-panel"] a[href="/?feed=${feedId}"]')
+      until(
+        `const a = document.querySelector('[data-testid="feed-panel"] a[href="/?feed=${feedId}"]')
         const c = a && a.closest('li') && a.closest('li').querySelector('[data-testid="feed-age"]')
         const t = c ? c.textContent.trim() : ''
         const mins = Number(t.slice(0, -1))
-        return t.endsWith('m') && Number.isInteger(mins) && mins > 0 ? t : ''`, 5_000),
+        return t.endsWith('m') && Number.isInteger(mins) && mins > 0 ? t : ''`,
+        5_000,
+      ),
     )) as string
     expect(after).not.toBe('')
     expect(after).not.toBe(before)

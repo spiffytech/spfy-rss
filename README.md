@@ -19,7 +19,7 @@ Solid 2 (SolidStart-style server functions) + Vite + Tailwind 4 + SQLite
   - `opml.ts`, `auth.ts`, `actions.ts`.
 - **`src/actions.ts` is the RPC surface.** Every export is a server function,
   authenticated through `authed()` except login/logout/register/signupConfig,
-  and every argument is zod-validated (the `/_server` endpoint is public).
+  and every argument is valibot-validated (the `/_server` endpoint is public).
 - **`src/pages` + `src/components`** — the Solid UI. The reading view's identity
   (feed, starred, search) is the URL query string.
 - **`src/shared/`** — types and pure logic shared by server and client
@@ -39,24 +39,24 @@ Everything runs from the repository root: one package, one lockfile.
 
 Environment (all documented, with defaults, in `.env.example`):
 
-| Variable                                      | Meaning                                                                              |
-| --------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `SESSION_SECRET`                              | HMAC key for session cookies. Required in every run.                                 |
-| `READER_DB_PATH`                              | SQLite file (default `./data/reader.sqlite`).                                        |
-| `PORT`                                        | HTTP port (default `5173`; the container sets `3000`).                               |
-| `SIGNUP_FIRST_ONLY`                           | `1` (default): only the signup that bootstraps an empty instance. `0`: open to all.  |
-| `READER_ALLOW_PRIVATE_ORIGINS`                | Comma list of exact origins allowed on private addresses. Off by default.            |
-| `READER_PUBLIC_URL`                           | Public origin WebSub hubs POST back to. Empty = no WebSub.                           |
-| `SCHEDULER_ENABLED`                           | `0` pauses the poll loop (same as the `.scheduler-off` flag).                        |
-| `SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL`      | Fastest per-feed poll, minutes (5).                                                  |
-| `SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL`      | Slowest per-feed poll / staleness ceiling (1440).                                    |
-| `SCHEDULER_ENTRY_FREQUENCY_FACTOR`            | Multiplies expected items/day (1).                                                   |
-| `SCHEDULER_LEARNING_WINDOW_DAYS`              | Publish-rate learning window (90).                                                   |
-| `SCHEDULER_RATE_HALF_LIFE_DAYS`               | Item-rate EMA half-life (7).                                                         |
-| `SCHEDULER_FAILING_FEED_MAX_INTERVAL_MINUTES` | Failure-probe backoff ceiling (10080).                                               |
-| `SCHEDULER_MAX_TICK_AGE_MINUTES`              | `/health/scheduler` 503 threshold (5).                                               |
-| `POLLING_PARSING_ERROR_LIMIT`                 | Skip feeds at/above this error streak (0 = never).                                   |
-| `MINIFLUX_SCHEDULER_NTFY_URL`                 | Legacy alias of `SCHEDULER_NTFY_URL` (ntfy topic for scheduler alerts; empty = off). |
+| Variable                                      | Meaning                                                                               |
+| --------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `SESSION_SECRET`                              | HMAC key for session cookies. Required in every run.                                  |
+| `READER_DB_PATH`                              | SQLite file (default `./data/reader.sqlite`).                                         |
+| `PORT`                                        | HTTP port (default `5173`; the container sets `3000`).                                |
+| `SIGNUP_FIRST_ONLY`                           | `1` (default): only the signup that bootstraps an empty instance. `0`: open to all.   |
+| `READER_ALLOW_PRIVATE_ORIGINS`                | Comma list of exact origins allowed on private addresses. Off by default.             |
+| `READER_PUBLIC_URL`                           | Public origin WebSub hubs POST back to. Empty = no WebSub.                            |
+| `SCHEDULER_ENABLED`                           | `0` pauses the poll loop (same as the `.scheduler-off` flag).                         |
+| `SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL`      | Fastest per-feed poll, minutes (5).                                                   |
+| `SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL`      | Slowest per-feed poll / staleness ceiling (1440).                                     |
+| `SCHEDULER_ENTRY_FREQUENCY_FACTOR`            | Multiplies expected items/day (1).                                                    |
+| `SCHEDULER_LEARNING_WINDOW_DAYS`              | Publish-rate learning window (90).                                                    |
+| `SCHEDULER_RATE_HALF_LIFE_DAYS`               | Item-rate EMA half-life (7).                                                          |
+| `SCHEDULER_FAILING_FEED_MAX_INTERVAL_MINUTES` | Failure-probe backoff ceiling (10080).                                                |
+| `SCHEDULER_MAX_TICK_AGE_MINUTES`              | `/health/scheduler` 503 threshold (5).                                                |
+| `POLLING_PARSING_ERROR_LIMIT`                 | Skip feeds at/above this error streak (0 = never).                                    |
+| `MINIFLUX_SCHEDULER_NTFY_URL`                 | Legacy alias of `SCHEDULER_NTFY_URL` (ntfy topic for scheduler alerts; empty = off).  |
 | `HONEYBADGER_API_KEY`                         | Honeybadger project ingestion key; empty disables server and browser error reporting. |
 
 ## Run
@@ -68,18 +68,18 @@ bun run build:binary # build + compile ./spfy-rss (single-file executable)
 bun run start        # production from source: bun server.ts
 ```
 
-| Script                 | What it does                                              |
-| ---------------------- | --------------------------------------------------------- |
-| `bun run dev`          | Web, worker, CSS in parallel                              |
-| `bun run build`        | `build:css` + Vite build                                  |
-| `bun run build:binary` | Build and compile the single-file `./spfy-rss` executable |
-| `bun run start`        | Serve `dist/` and the API from source                     |
-| `bun run check`        | `typecheck` + `test`                                      |
-| `bun run test`         | `bun test` (server, shared, parser, scheduler)            |
-| `bun run test:binary`  | Smoke-test the compiled `./spfy-rss` binary               |
-| `bun run test:webview` | Built app driven in a webview                             |
-| `bun run typecheck`    | `tsc --noEmit`                                            |
-| `bun run db:generate`  | Generate a Drizzle migration and update the embedded TS   |
+| Script                 | What it does                                                  |
+| ---------------------- | ------------------------------------------------------------- |
+| `bun run dev`          | Web, worker, CSS in parallel                                  |
+| `bun run build`        | `build:css` + Vite build                                      |
+| `bun run build:binary` | Build and AOT-compile the single-file `./spfy-rss` executable |
+| `bun run start`        | Serve `dist/` and the API from source                         |
+| `bun run check`        | `typecheck` + `test`                                          |
+| `bun run test`         | `bun test` (server, shared, parser, scheduler)                |
+| `bun run test:binary`  | Smoke-test the compiled `./spfy-rss` binary                   |
+| `bun run test:webview` | Built app driven in a webview                                 |
+| `bun run typecheck`    | `bun check`                                                   |
+| `bun run db:generate`  | Generate a Drizzle migration and update the embedded TS       |
 
 The database migrates itself on startup. Runtime state (`data/reader.sqlite`
 unless `READER_DB_PATH` says otherwise, plus the scheduler flags beside it) is

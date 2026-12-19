@@ -136,9 +136,7 @@ test('a returning visit past the touch window slides the session cookie', async 
   const stale = `reader_session=${signSession(user, Date.now() - SESSION_TOUCH_MS)}`
   const reader = await runMiddleware('/', { cookie: stale })
   expect(reader.status).toBe(200)
-  const refreshed = reader.headers
-    .getSetCookie()
-    .filter((c) => c.startsWith('reader_session='))
+  const refreshed = reader.headers.getSetCookie().filter((c) => c.startsWith('reader_session='))
   expect(refreshed).toHaveLength(1)
   expect(refreshed[0]).toContain('Max-Age=2592000')
 })

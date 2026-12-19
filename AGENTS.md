@@ -125,8 +125,10 @@ bun test                    # unit suite (bun:test) — hermetic: in-memory DBs 
 bun run test:webview        # real-browser behavior suite (Bun.WebView → headless Chrome on
                             # Linux, WKWebView on macOS): rebuilds, boots the app, exercises
                             # the Sanitizer/display pipeline. Needs Chrome; skip on a bare box.
-bun run typecheck           # types (tsc --noEmit; Solid's JSX types come from @solidjs/web)
-bun run build:binary        # build + compile the single-file ./spfy-rss executable
+bun run typecheck           # types (bun check; Solid's JSX types come from @solidjs/web)
+bun run lint                # lint (bun lint)
+bun run format              # format (bun fmt)
+bun run build:binary        # build + AOT-compile the single-file ./spfy-rss executable
 bun run test:binary         # smoke-test the compiled ./spfy-rss binary
 bun run mutation            # mutation testing (Stryker + @hughescr/stryker-bun-runner, unit
                             # suite only): asks whether a test fails when the code changes.
@@ -207,7 +209,7 @@ Rules that survived the port:
   redirect there hands the RPC client an HTML page. A failure is thrown as an `HttpError` and
   turned into a `Response` status by `guarded()` — the RPC transport reads the status from a
   thrown `Response`, and doesn't carry messages.
-- Arguments cross the wire, so a typed signature proves nothing: validate with zod (`parse()`).
+- Arguments cross the wire, so a typed signature proves nothing: validate with valibot (`parse()`).
 - Entry bodies are client-only (never server-rendered), same rule as above.
 - `renderMode: 'async'` for page renders — the chrome lives outside any boundary, so streaming
   only paints a flash.

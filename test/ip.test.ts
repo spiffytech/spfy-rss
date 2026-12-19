@@ -142,5 +142,3 @@ test('an IPv4 address is never matched against an IPv6 range, or the reverse', (
   expect(isPublicAddress('0:0:0:0:0:0:0:1')).toBe(false) // ::1 written out
   expect(isPublicAddress('0.0.0.1')).toBe(false)
 })
-
-

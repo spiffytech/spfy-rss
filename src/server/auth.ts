@@ -11,7 +11,7 @@ import { timingSafeEqual } from 'node:crypto'
 
 import { getRequestEvent } from '@solidjs/web'
 import { eq } from 'drizzle-orm'
-import type { z } from 'zod'
+import * as v from 'valibot'
 
 import type { UserId } from '../shared/ids'
 import type { CookieJar } from './cookies'
@@ -227,8 +227,14 @@ export const authed = <A extends unknown[], R>(
  * Runtime validation for anything crossing the RPC boundary. Arguments arrive
  * from the wire, so a typed signature proves nothing about what was sent.
  */
-export const parse = <T>(schema: z.ZodType<T>, value: unknown): T => {
-  const result = schema.safeParse(value)
-  if (!result.success) throw new HttpError(400, `Invalid input: ${result.error.message}`)
-  return result.data
+export const parse = <T>(
+  schema: v.BaseSchema<unknown, T, v.BaseIssue<unknown>>,
+  value: unknown,
+): T => {
+  const result = v.safeParse(schema, value)
+  if (!result.success) {
+    const message = result.issues.map((issue) => issue.message).join('; ')
+    throw new HttpError(400, `Invalid input: ${message}`)
+  }
+  return result.output
 }

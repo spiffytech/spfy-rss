@@ -2,6 +2,9 @@
 # Test-only environment (SESSION_SECRET). See test/preload.ts.
 preload = ['./test/preload.ts']
 
+[lint]
+ignorePatterns = ["dist", "drizzle", "data", "import-dump", "playground"]
+
 [fmt]
 # Matches .editorconfig (2 spaces, LF, 100 columns) plus the style already in
 # the source: no semicolons, single quotes. `bun fmt` reads this file.

@@ -93,6 +93,38 @@ describe('importOpml', () => {
     })
     expect(handle.db.select().from(feeds).all()).toHaveLength(0)
   })
+
+  test('imports legacy YouTube playlist URLs as the channel feed and dedupes them', () => {
+    const { handle, userId } = setup()
+    const channel = 'UCeZLO2VgbZHeDcongKzzfOw'
+    const canonical = `https://www.youtube.com/feeds/videos.xml?channel_id=${channel}`
+    const song = (xmlUrl: string) => `<?xml version="1.0"?>
+<opml version="2.0"><body>
+  <outline text="Song" type="rss" xmlUrl="${xmlUrl}" htmlUrl="https://www.youtube.com/playlist?list=UUeZLO2VgbZHeDcongKzzfOw&amp;bq_guid_format=yt%3Avideo%3AVIDEO_ID"/>
+</body></opml>`
+
+    expect(
+      importOpml(handle, {
+        userId,
+        text: song('https://www.youtube.com/feeds/videos.xml?playlist_id=UUeZLO2VgbZHeDcongKzzfOw'),
+        now: NOW,
+      }),
+    ).toEqual({ ok: true, imported: 1, existing: 0, invalid: 0 })
+
+    const row = handle.db.select().from(feeds).get()!
+    expect(row.feedUrl).toBe(canonical)
+    expect(row.siteUrl).toBe(
+      'https://www.youtube.com/playlist?list=UUeZLO2VgbZHeDcongKzzfOw&bq_guid_format=yt%3Avideo%3AVIDEO_ID',
+    )
+
+    expect(importOpml(handle, { userId, text: song(canonical), now: NOW })).toEqual({
+      ok: true,
+      imported: 0,
+      existing: 1,
+      invalid: 0,
+    })
+    expect(handle.db.select().from(feeds).all()).toHaveLength(1)
+  })
 })
 
 describe('exportOpml', () => {

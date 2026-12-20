@@ -5,7 +5,7 @@ import { openDatabase, type ReaderHandle } from '../src/server/db'
 import { categories, entries, feeds, users } from '../src/server/db/schema'
 import { discoverAlternateFeeds } from '../src/server/fetch/discover'
 import { editFeed, normalizeFeedUrl, subscribe } from '../src/server/fetch/subscribe'
-import { epochMs, newUserId, type UserId } from '../src/shared/ids'
+import { epochMs, newFeedId, newUserId, type UserId } from '../src/shared/ids'
 import { setAllowedOrigins } from './allow-origin'
 
 let server: ReturnType<typeof Bun.serve>
@@ -143,6 +143,30 @@ describe('subscribe', () => {
       reason: 'duplicate',
       feedId: first.feedId,
     })
+    expect(handle.db.select().from(feeds).all()).toHaveLength(1)
+  })
+
+  test('recognizes a legacy YouTube playlist URL as the existing channel feed', async () => {
+    const { handle, userId } = setup()
+    const id = newFeedId(epochMs(1_750_000_000_000))
+    handle.db
+      .insert(feeds)
+      .values({
+        id,
+        userId,
+        categoryId: null,
+        title: 'Song',
+        feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCeZLO2VgbZHeDcongKzzfOw',
+        siteUrl: null,
+        createdAt: epochMs(1_750_000_000_000),
+      })
+      .run()
+    expect(
+      await subscribe(handle, {
+        userId,
+        url: 'https://www.youtube.com/playlist?list=UUeZLO2VgbZHeDcongKzzfOw&bq_guid_format=yt%3Avideo%3AVIDEO_ID',
+      }),
+    ).toEqual({ ok: false, reason: 'duplicate', feedId: id })
     expect(handle.db.select().from(feeds).all()).toHaveLength(1)
   })
 

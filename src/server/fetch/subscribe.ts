@@ -8,6 +8,7 @@
  */
 import { and, eq } from 'drizzle-orm'
 
+import { canonicalYouTubeFeedUrl } from '../../lib/display/youtube'
 import type { FeedId, UserId } from '../../shared/ids'
 import type { FeedSaveResult } from '../../shared/types'
 import type { ReaderHandle } from '../db'
@@ -45,6 +46,12 @@ export function normalizeFeedUrl(input: string): string | null {
   }
 }
 
+/** Normalized and canonicalized as a subscription URL, or null when invalid. */
+function subscriptionUrl(input: string): string | null {
+  const url = normalizeFeedUrl(input)
+  return url === null ? null : canonicalYouTubeFeedUrl(url)
+}
+
 type Resolved = { ok: true; finalUrl: string; outcome: OkOutcome; parsed: ParsedFeed }
 type ResolveFailure = { ok: false; reason: 'fetch' | 'parse'; detail?: string }
 
@@ -62,7 +69,7 @@ function parseOutcome(outcome: OkOutcome, feedUrl: string): ParsedFeed | null {
  * wins. Failures are data, not exceptions.
  */
 export async function resolveFeed(input: string): Promise<Resolved | ResolveFailure> {
-  const url = normalizeFeedUrl(input)
+  const url = subscriptionUrl(input)
   if (url === null) return { ok: false, reason: 'parse', detail: 'invalid URL' }
 
   const first = await fetchFeed(url)
@@ -72,8 +79,9 @@ export async function resolveFeed(input: string): Promise<Resolved | ResolveFail
   }
   if (first.kind !== 'ok') return { ok: false, reason: 'fetch', detail: 'unexpected response' }
 
-  const direct = parseOutcome(first, first.finalUrl)
-  if (direct) return { ok: true, finalUrl: first.finalUrl, outcome: first, parsed: direct }
+  const finalUrl = canonicalYouTubeFeedUrl(first.finalUrl)
+  const direct = parseOutcome(first, finalUrl)
+  if (direct) return { ok: true, finalUrl, outcome: first, parsed: direct }
 
   const candidates = discoverAlternateFeeds(first.body, first.finalUrl)
     .filter((candidate) => candidate !== first.finalUrl)
@@ -82,8 +90,9 @@ export async function resolveFeed(input: string): Promise<Resolved | ResolveFail
   for (const candidate of candidates) {
     const outcome = await fetchFeed(candidate)
     if (outcome.kind !== 'ok') continue
-    const parsed = parseOutcome(outcome, outcome.finalUrl)
-    if (parsed) return { ok: true, finalUrl: outcome.finalUrl, outcome, parsed }
+    const candidateUrl = canonicalYouTubeFeedUrl(outcome.finalUrl)
+    const parsed = parseOutcome(outcome, candidateUrl)
+    if (parsed) return { ok: true, finalUrl: candidateUrl, outcome, parsed }
   }
 
   return {
@@ -106,7 +115,7 @@ export async function subscribe(
     now?: number
   } & FolderChoice,
 ): Promise<FeedSaveResult> {
-  const url = normalizeFeedUrl(opts.url)
+  const url = subscriptionUrl(opts.url)
   if (url === null) return { ok: false, reason: 'invalid_url' }
   const existingId = feedIdByUrl(handle, opts.userId, url)
   if (existingId) return { ok: false, reason: 'duplicate', feedId: existingId }
@@ -164,7 +173,7 @@ export async function editFeed(
   if (!existing) return { ok: false, reason: 'not_found' }
 
   const title = (opts.title ?? '').trim() || existing.title
-  const nextUrl = opts.feedUrl === undefined ? existing.feedUrl : normalizeFeedUrl(opts.feedUrl)
+  const nextUrl = opts.feedUrl === undefined ? existing.feedUrl : subscriptionUrl(opts.feedUrl)
   if (nextUrl === null) return { ok: false, reason: 'invalid_url' }
 
   if (nextUrl !== existing.feedUrl) {
@@ -173,7 +182,8 @@ export async function editFeed(
     }
     const resolved = await resolveFeed(nextUrl)
     if (!resolved.ok) return resolved
-    if (urlTakenByOther(handle, opts.userId, resolved.finalUrl, opts.feedId)) {
+    const finalUrl = canonicalYouTubeFeedUrl(resolved.finalUrl)
+    if (urlTakenByOther(handle, opts.userId, finalUrl, opts.feedId)) {
       return { ok: false, reason: 'duplicate' }
     }
 
@@ -185,7 +195,7 @@ export async function editFeed(
       feedId: opts.feedId,
       title,
       categoryId: folder.categoryId,
-      feedUrl: resolved.finalUrl,
+      feedUrl: finalUrl,
       siteUrl: resolved.parsed.siteUrl,
       outcome: resolved.outcome,
       ...(opts.now === undefined ? {} : { now: opts.now }),

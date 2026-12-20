@@ -13,6 +13,7 @@
 import { eq } from 'drizzle-orm'
 import { generateOpml, parseOpml } from 'feedsmith'
 
+import { canonicalYouTubeFeedUrl } from '../lib/display/youtube'
 import { epochMs, newFeedId, type UserId } from '../shared/ids'
 import type { OpmlImportResult } from '../shared/types'
 import type { ReaderHandle } from './db'
@@ -93,7 +94,7 @@ export function importOpml(
       .from(feeds)
       .where(eq(feeds.userId, opts.userId))
       .all()
-      .map((row) => row.feedUrl),
+      .map((row) => canonicalYouTubeFeedUrl(row.feedUrl)),
   )
 
   let imported = 0
@@ -101,11 +102,12 @@ export function importOpml(
   let invalid = 0
 
   for (const subscription of parsed.subscriptions) {
-    const feedUrl = normalizeFeedUrl(subscription.feedUrl)
-    if (feedUrl === null) {
+    const normalizedFeedUrl = normalizeFeedUrl(subscription.feedUrl)
+    if (normalizedFeedUrl === null) {
       invalid++
       continue
     }
+    const feedUrl = canonicalYouTubeFeedUrl(normalizedFeedUrl)
     if (existing.has(feedUrl)) {
       already++
       continue

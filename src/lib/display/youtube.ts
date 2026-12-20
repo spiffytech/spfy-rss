@@ -19,6 +19,46 @@ export function isYouTubeFeedUrl(rawUrl: string): boolean {
   }
 }
 
+const YOUTUBE_CHANNEL_FEED = 'https://www.youtube.com/feeds/videos.xml?channel_id='
+
+function youTubeHost(url: URL): boolean {
+  const host = url.hostname.toLowerCase().replace(/^(www|m|music)\./, '')
+  return host === 'youtube.com'
+}
+
+function channelIdFromUploadsPlaylist(list: string | null): string | null {
+  if (list === null || !list.startsWith('UU') || list.length <= 2) return null
+  return `UC${list.slice(2)}`
+}
+
+/**
+ * Canonical YouTube uploads feed URL. BazQux/Miniflux wrote the same channel
+ * subscription three ways: the canonical `channel_id=UC…` feed, the
+ * `playlist_id=UU…` feed, and a `playlist?list=UU…&bq_guid_format=…` page URL.
+ * All three name the same uploads playlist, so fold them into the channel form.
+ * Anything else is returned untouched.
+ */
+export function canonicalYouTubeFeedUrl(rawUrl: string): string {
+  let url: URL
+  try {
+    url = new URL(rawUrl)
+  } catch {
+    return rawUrl
+  }
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !youTubeHost(url)) return rawUrl
+
+  let channelId: string | null = null
+  if (url.pathname === '/feeds/videos.xml') {
+    const channel = url.searchParams.get('channel_id')
+    if (channel !== null && channel !== '') channelId = channel
+    else channelId = channelIdFromUploadsPlaylist(url.searchParams.get('playlist_id'))
+  } else if (url.pathname === '/playlist') {
+    channelId = channelIdFromUploadsPlaylist(url.searchParams.get('list'))
+  }
+
+  return channelId === null ? rawUrl : `${YOUTUBE_CHANNEL_FEED}${channelId}`
+}
+
 /**
  * `M:SS`, or `H:MM:SS` past an hour — the shape BazQux wrote into its
  * `<figcaption>Time: …</figcaption>` and the shape the reader shows.

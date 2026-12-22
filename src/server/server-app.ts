@@ -6,7 +6,7 @@
  * those differ between running from the repo (`dist/`) and running from the
  * compiled executable (embedded files).
  */
-import { startScheduler } from '../startup'
+import { registerShutdownHook, startScheduler } from '../startup'
 import { sessionSecret } from './auth'
 import { rememberSocketIp } from './client-ip'
 import { configureErrorReporting, installServerErrorReporting, reportError } from './observability'
@@ -35,7 +35,7 @@ export const startServer = ({ fetch, staticAssets }: StartServerOptions): void =
 
   startScheduler()
 
-  Bun.serve({
+  const httpServer = Bun.serve({
     port,
     fetch: async (request, server) => {
       rememberSocketIp(request, server.requestIP(request)?.address)
@@ -51,6 +51,9 @@ export const startServer = ({ fetch, staticAssets }: StartServerOptions): void =
         throw error
       }
     },
+  })
+  registerShutdownHook(async () => {
+    await httpServer.stop()
   })
 
   console.log(`spfy rss listening on http://localhost:${port}`)

@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import type { RequestEvent } from '@solidjs/web'
 import { createRequestEvent } from '@solidjs/web'
 
-import { collectingCookieJar, type CookieJar } from '../src/server/cookies'
+import { collectingCookieJar } from '../src/server/cookies'
 import type { SessionUser } from '../src/server/auth'
 import { setAllowedOrigins } from './allow-origin'
 import {
@@ -22,7 +22,6 @@ import {
   newEntryId,
   newFeedId,
   newUserId,
-  type CategoryId,
   type EntryId,
   type FeedId,
 } from '../src/shared/ids'
@@ -191,7 +190,7 @@ describe('session actions', () => {
   })
 
   test('a successful login clears the failed-attempt count', async () => {
-    const user = seedUser('resets', 'hunter2')
+    seedUser('resets', 'hunter2')
     for (let i = 0; i < 9; i++)
       expect(await status(rpc({}, () => login('resets', 'wrong')))).toBe(401)
     expect(await status(rpc({}, () => login('resets', 'hunter2')))).toBe(200)

@@ -139,7 +139,7 @@ export function verifyLogin(
   // "no credential": `verifySync` throws on it, and an uncaught throw here is a
   // 500 that confirms the username exists.
   if (!row.passwordHash.startsWith('$argon2')) return null
-  let ok = false
+  let ok: boolean
   try {
     ok = Bun.password.verifySync(password, row.passwordHash)
   } catch {

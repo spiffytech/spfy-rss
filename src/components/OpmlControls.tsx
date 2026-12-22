@@ -19,22 +19,23 @@ export const OpmlControls = () => {
     setImporting(true)
     setMessage(null)
     try {
-      const result = await api.importOpml(await file.text())
-      if (!result.ok) {
-        setMessage(
-          result.reason === 'too_large'
-            ? 'That OPML file is too large.'
-            : 'That file is not valid OPML.',
-        )
-        return
-      }
-      const parts = [`Imported ${result.imported} ${result.imported === 1 ? 'feed' : 'feeds'}`]
-      if (result.existing > 0) parts.push(`${result.existing} already subscribed`)
-      if (result.invalid > 0) parts.push(`${result.invalid} invalid`)
-      setMessage(`${parts.join(', ')}. Fetching starts in the background.`)
-      r.refreshPanel()
-    } catch {
-      setMessage('Could not import that file.')
+      const saved = await r.runWrite('import that file', async () => {
+        const result = await api.importOpml(await file.text())
+        if (!result.ok) {
+          setMessage(
+            result.reason === 'too_large'
+              ? 'That OPML file is too large.'
+              : 'That file is not valid OPML.',
+          )
+          return
+        }
+        const parts = [`Imported ${result.imported} ${result.imported === 1 ? 'feed' : 'feeds'}`]
+        if (result.existing > 0) parts.push(`${result.existing} already subscribed`)
+        if (result.invalid > 0) parts.push(`${result.invalid} invalid`)
+        setMessage(`${parts.join(', ')}. Fetching starts in the background.`)
+        r.refreshPanel()
+      })
+      if (!saved) setMessage(r.writeError() ?? 'Could not import that file.')
     } finally {
       setImporting(false)
     }

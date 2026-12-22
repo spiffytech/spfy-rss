@@ -2,6 +2,7 @@ import { Show, createSignal, onSettled } from 'solid-js'
 import { useNavigate } from '@solidjs/router'
 
 import * as api from '../server/actions'
+import { statusOf } from '../lib/read-failure'
 
 /**
  * The login screen. Structure and classes come verbatim from the pre-port reader;
@@ -31,7 +32,7 @@ export const LoginPage = () => {
       await api.login(username(), password())
       await navigate('/')
     } catch (failure) {
-      const status = failure instanceof Response ? failure.status : null
+      const status = statusOf(failure)
       setError(
         status === 429
           ? 'Too many sign-in attempts. Wait a few minutes, then try again.'

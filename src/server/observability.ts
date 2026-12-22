@@ -6,7 +6,7 @@
 import { configureServerErrors, type ServerErrorContext } from '@solidjs/web'
 import Honeybadger from '@honeybadger-io/js'
 
-import { BUILD_ID } from '../shared/build'
+import { REVISION } from '../shared/build'
 
 type ErrorContext = Record<string, unknown>
 
@@ -40,7 +40,7 @@ export function configureErrorReporting(apiKey = process.env.HONEYBADGER_API_KEY
   Honeybadger.configure({
     apiKey,
     environment: process.env.NODE_ENV === 'production' ? 'production' : 'development',
-    revision: BUILD_ID,
+    revision: REVISION,
     // A key is opt-in: tests and local checkouts leave it unset, while any
     // configured process should not lose errors just because NODE_ENV is
     // development.

@@ -20,7 +20,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import type { Database } from 'bun:sqlite'
 import { and, eq } from 'drizzle-orm'
 import * as v from 'valibot'
 

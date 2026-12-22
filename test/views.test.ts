@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import type { SQLQueryBindings } from 'bun:sqlite'
 
 import { openDatabase, type ReaderHandle } from '../src/server/db'
 import { categories } from '../src/server/db/schema'

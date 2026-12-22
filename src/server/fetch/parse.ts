@@ -9,8 +9,7 @@
  */
 import { parseFeed } from 'feedsmith'
 
-import { assertNever } from '../../shared/assert'
-import { epochMs, type EpochMs } from '../../shared/ids'
+import type { EpochMs } from '../../shared/ids'
 import {
   atomEntryHash,
   jsonEntryHash,
@@ -126,7 +125,12 @@ function mediaDescriptionOf(entry: Rec): string {
 
 function stripControlChars(xml: string): string {
   // XML 1.0 forbids most C0 controls; dropping them rescues malformed feeds.
-  return xml.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+  let out = ''
+  for (const char of xml) {
+    const code = char.charCodeAt(0)
+    if (code >= 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) out += char
+  }
+  return out
 }
 
 function guidText(value: unknown): string {
@@ -258,7 +262,6 @@ function parseRss(parsed: unknown, feedUrl: string, now: number, jitter: () => n
       summary: str(m.item.description),
       subtitle: str(itunes.subtitle),
     })
-    const comments = str(m.item.comments)
     return {
       hash: hashes[i]!,
       title: m.title,

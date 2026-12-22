@@ -1,5 +1,14 @@
 # Build context is the repo root. Nothing here is needed by `bun run build`.
-.git
+# Keep the tiny git ref files so vite.config.ts can stamp the commit revision
+# into Honeybadger; history, index, hooks and checkpoints stay out.
+.git/objects
+.git/logs
+.git/hooks
+.git/info
+.git/rr-cache
+.git/t3-checkpoint-indexes
+.git/index
+.git/config
 Dockerfile
 .env
 .env.*

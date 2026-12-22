@@ -125,7 +125,7 @@ function hostOf(url: string): string {
 export function startScheduler(opts?: {
   handle?: ReaderHandle
   config?: SchedulerConfig
-}): (() => void) | null {
+}): (() => Promise<void>) | null {
   const config = opts?.config ?? loadSchedulerConfig()
   if (!config.enabled) {
     // Overwrite any previous run's heartbeat: the choice to disable must not
@@ -151,6 +151,9 @@ export function startScheduler(opts?: {
   let reportedOff = false
   const inFlight = new Set<FeedId>()
   const hostsInFlight = new Set<string>()
+  /** Waiting feeds, drained as concurrency and per-host slots free up. */
+  const pendingQueue: FeedScheduleState[] = []
+  const inFlightTasks = new Set<Promise<void>>()
   /** Retries remaining per feed while an expected delivery has not arrived. */
   const retryState = new Map<FeedId, number>()
   /** Last WebSub lease sweep. Leases run 8 days and renew at 2 left. */
@@ -251,11 +254,11 @@ export function startScheduler(opts?: {
     }
   }
 
-  const dispatchFetch = (feed: FeedScheduleState): void => {
+  function dispatchFetch(feed: FeedScheduleState): void {
     inFlight.add(feed.id)
     const host = hostOf(feed.url)
     hostsInFlight.add(host)
-    void (async () => {
+    const task = (async () => {
       let floorMs: number | null = null
       // `failed` = we cannot tell whether anything arrived (transport error, 429).
       let progress: 'delivered' | 'empty' | 'failed' = 'failed'
@@ -276,8 +279,27 @@ export function startScheduler(opts?: {
         inFlight.delete(feed.id)
         hostsInFlight.delete(host)
       }
-      afterFetch(feed, floorMs, progress)
+      try {
+        afterFetch(feed, floorMs, progress)
+      } finally {
+        drainQueue()
+      }
     })()
+    inFlightTasks.add(task)
+    void task.then(
+      () => inFlightTasks.delete(task),
+      () => inFlightTasks.delete(task),
+    )
+  }
+
+  function drainQueue(): void {
+    if (stopped) return
+    while (inFlight.size < FETCH_CONCURRENCY) {
+      const index = pendingQueue.findIndex((feed) => !hostsInFlight.has(hostOf(feed.url)))
+      if (index < 0) return
+      const [feed] = pendingQueue.splice(index, 1)
+      if (feed) dispatchFetch(feed)
+    }
   }
 
   const tick = (): void => {
@@ -318,34 +340,18 @@ export function startScheduler(opts?: {
 
     // Fetch pass first: `next_check_at IS NULL` means due, and a fetch that
     // lands during this tick replans its own feed (justFetched) afterwards.
+    const queued = new Set(pendingQueue.map((f) => f.id))
     const eligible = all.filter(
       (f) =>
         !inFlight.has(f.id) &&
+        !queued.has(f.id) &&
         (config.parsingErrorLimit === 0 || f.parsingErrorCount < config.parsingErrorLimit) &&
         (f.nextCheckAt === null || f.nextCheckAt <= now),
     )
     eligible.sort((a, b) => (a.nextCheckAt ?? 0) - (b.nextCheckAt ?? 0))
-    const queue = eligible.slice(0, FETCH_BATCH_PER_TICK)
-    const running = () => inFlight.size
-    const startReady = (): void => {
-      for (const feed of [...queue]) {
-        if (running() >= FETCH_CONCURRENCY) return
-        if (hostsInFlight.has(hostOf(feed.url))) continue
-        queue.splice(queue.indexOf(feed), 1)
-        dispatchFetch(feed)
-      }
-    }
-    startReady()
-    // Feeds held back by the per-host rule get their chance as hosts free up.
-    if (queue.length > 0) {
-      const pump = setInterval(() => {
-        if (stopped || queue.length === 0) {
-          clearInterval(pump)
-          return
-        }
-        startReady()
-      }, 1_000)
-    }
+    const room = Math.max(0, FETCH_BATCH_PER_TICK - pendingQueue.length)
+    pendingQueue.push(...eligible.slice(0, room))
+    drainQueue()
 
     // Schedule pass: everything not in flight gets its plan. In-flight feeds
     // are replanned by afterFetch on completion.
@@ -408,8 +414,10 @@ export function startScheduler(opts?: {
   }
   void run()
 
-  return () => {
+  return async () => {
     stopped = true
+    pendingQueue.length = 0
     if (timer) clearTimeout(timer)
+    await Promise.allSettled([...inFlightTasks])
   }
 }

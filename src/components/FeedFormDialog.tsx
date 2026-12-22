@@ -119,48 +119,48 @@ export const FeedFormDialog = () => {
 
     setBusy(true)
     try {
-      if (isEdit()) {
-        const feed = editingFeed()
-        if (!feed) {
-          setError('That feed no longer exists.')
-          return
-        }
-        const result = await api.editFeed({
-          feedId: feed.id,
-          title: title().trim(),
-          feedUrl,
-          ...folderArgs,
-        })
-        if (!result.ok) {
-          setError(errorText(result))
-          return
-        }
-        r.closeFeedForm()
-        r.refreshPanel()
-        r.reloadList()
-      } else {
-        const result = await api.addFeed({
-          url: feedUrl,
-          ...folderArgs,
-        })
-        if (!result.ok) {
-          if (result.reason === 'duplicate' && result.feedId) {
-            // Already subscribed: the add was a no-op, so take them to it.
-            r.closeFeedForm()
-            r.refreshPanel()
-            await navigate(`/?feed=${result.feedId}`)
+      const saved = await r.runWrite('save that feed', async () => {
+        if (isEdit()) {
+          const feed = editingFeed()
+          if (!feed) {
+            setError('That feed no longer exists.')
             return
           }
-          setError(errorText(result))
-          return
+          const result = await api.editFeed({
+            feedId: feed.id,
+            title: title().trim(),
+            feedUrl,
+            ...folderArgs,
+          })
+          if (!result.ok) {
+            setError(errorText(result))
+            return
+          }
+          r.closeFeedForm()
+          r.refreshPanel()
+          r.reloadList()
+        } else {
+          const result = await api.addFeed({
+            url: feedUrl,
+            ...folderArgs,
+          })
+          if (!result.ok) {
+            if (result.reason === 'duplicate' && result.feedId) {
+              // Already subscribed: the add was a no-op, so take them to it.
+              r.closeFeedForm()
+              r.refreshPanel()
+              await navigate(`/?feed=${result.feedId}`)
+              return
+            }
+            setError(errorText(result))
+            return
+          }
+          r.closeFeedForm()
+          r.refreshPanel()
+          await navigate(`/?feed=${result.feedId}`)
         }
-        r.closeFeedForm()
-        r.refreshPanel()
-        await navigate(`/?feed=${result.feedId}`)
-      }
-    } catch (error) {
-      console.error('feed form save failed', error)
-      setError('Could not save the feed. Try again.')
+      })
+      if (!saved) setError(r.writeError() ?? 'Could not save the feed. Try again.')
     } finally {
       setBusy(false)
     }

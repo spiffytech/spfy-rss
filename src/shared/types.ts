@@ -1,7 +1,6 @@
 /**
  * API shapes shared by the server and the client.
  */
-import type { EntriesFilter } from './filter'
 import type { CategoryId, EntryId, EntryStatus, EpochMs, FeedId } from './ids'
 import type { FeedPrefs, UserPrefs } from './prefs'
 

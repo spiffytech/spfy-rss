@@ -3,7 +3,6 @@ import type { SQLQueryBindings } from 'bun:sqlite'
 
 import { openDatabase } from '../src/server/db'
 import { rebuildEntrySearch, syncEntrySearch, type SearchRow } from '../src/server/db/search-sync'
-import { entries } from '../src/server/db/schema'
 import { epochMs, newCategoryId, newEntryId, newFeedId, newUserId } from '../src/shared/ids'
 
 const NOW = epochMs(1_750_000_000_000)

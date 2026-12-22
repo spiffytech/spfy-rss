@@ -8,7 +8,7 @@
 import Honeybadger from '@honeybadger-io/js'
 import { configureClientErrors } from 'solid-js'
 
-import { BUILD_ID } from './shared/build'
+import { REVISION } from './shared/build'
 import { shouldReportClientError } from './lib/read-failure'
 
 const apiKey = document.querySelector<HTMLMetaElement>('meta[name="honeybadger-api-key"]')?.content
@@ -17,7 +17,7 @@ if (apiKey) {
   Honeybadger.configure({
     apiKey,
     environment: import.meta.env.PROD ? 'production' : 'development',
-    revision: BUILD_ID,
+    revision: REVISION,
   })
   configureClientErrors({
     onError(error, context) {

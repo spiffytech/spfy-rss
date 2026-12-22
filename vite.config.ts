@@ -1,4 +1,4 @@
-import { readdirSync, rmSync } from 'node:fs'
+import { readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { defineConfig, type Plugin } from 'vite'
@@ -17,6 +17,35 @@ import honeybadgerRollupPlugin from '@honeybadger-io/rollup-plugin'
  * See src/shared/build.ts.
  */
 const buildId = (process.env.READER_BUILD_ID ??= crypto.randomUUID().slice(0, 8))
+
+/**
+ * The commit being built, for Honeybadger traceability. Read straight from
+ * `.git` (the Docker build context keeps the ref files) so the build needs no
+ * git binary; `READER_REVISION` overrides it, and a checkout-less build falls
+ * back to the build nonce rather than claiming a false revision.
+ */
+const gitRevision = (): string | null => {
+  try {
+    const gitDir = join(process.cwd(), '.git')
+    const head = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim()
+    if (!head.startsWith('ref: ')) return /^[0-9a-f]{40}$/i.test(head) ? head : null
+    const ref = head.slice('ref: '.length).trim()
+    try {
+      return readFileSync(join(gitDir, ref), 'utf8').trim() || null
+    } catch {
+      const packed = readFileSync(join(gitDir, 'packed-refs'), 'utf8')
+      for (const line of packed.split('\n')) {
+        const [sha, name] = line.trim().split(' ')
+        if (name === ref && sha) return sha
+      }
+      return null
+    }
+  } catch {
+    return null
+  }
+}
+
+const revision = process.env.READER_REVISION?.trim() || gitRevision() || buildId
 
 const honeybadgerApiKey = process.env.HONEYBADGER_API_KEY
 const uploadSourceMaps =
@@ -43,7 +72,7 @@ const honeybadgerSourceMaps = (): Plugin =>
     ...honeybadgerRollupPlugin({
       apiKey: honeybadgerApiKey ?? '',
       assetsUrl: process.env.HONEYBADGER_ASSETS_URL ?? 'https://spfy-rss.spiffy.tech',
-      revision: buildId,
+      revision,
       deploy:
         process.env.HONEYBADGER_DEPLOY === '1'
           ? { environment: 'production', repository: 'https://github.com/spiffytech/spfy-rss' }
@@ -55,6 +84,7 @@ const honeybadgerSourceMaps = (): Plugin =>
 export default defineConfig({
   define: {
     __BUILD_ID__: JSON.stringify(buildId),
+    __REVISION__: JSON.stringify(revision),
   },
   plugins: [
     solid({

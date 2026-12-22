@@ -4,14 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { SessionUser } from '../src/server/auth'
-import {
-  epochMs,
-  newCategoryId,
-  newFeedId,
-  newIconId,
-  newUserId,
-  type UserId,
-} from '../src/shared/ids'
+import { epochMs, newCategoryId, newFeedId, newIconId, newUserId } from '../src/shared/ids'
 
 const dbPath = join(mkdtempSync(join(tmpdir(), 'cache-policy-')), 'reader.sqlite')
 process.env.READER_DB_PATH = dbPath

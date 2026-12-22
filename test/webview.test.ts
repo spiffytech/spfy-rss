@@ -1210,7 +1210,7 @@ it('home lists favorited feeds and nothing else', async () => {
       `(() => { const d = document.getElementById('feed-menu'); return d ? d.textContent : '' })()`,
     )) as string
     expect(menuText).toContain('Favorite feed')
-    await view.click('[data-testid=\"feed-menu-favorite\"]')
+    await view.click('[data-testid="feed-menu-favorite"]')
     await Bun.sleep(300)
     // The row has now flipped its own label, which is the confirmation.
     await view.click('[data-testid="feed-menu-trigger"]')
@@ -1310,7 +1310,7 @@ it('home lists favorited feeds and nothing else', async () => {
     // and the unread-only view has none.
     await view.navigate(`${BASE}/?feed=${fixtureFeedId()}`)
     await view.click('[data-testid="feed-menu-trigger"]')
-    await view.click('[data-testid=\"feed-menu-favorite\"]')
+    await view.click('[data-testid="feed-menu-favorite"]')
     await Bun.sleep(300)
     await view.navigate(`${BASE}/`)
     const emptied = (await view.evaluate(

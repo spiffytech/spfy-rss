@@ -2,6 +2,7 @@ import { Show, createSignal, onSettled } from 'solid-js'
 import { useNavigate } from '@solidjs/router'
 
 import * as api from '../server/actions'
+import { statusOf } from '../lib/read-failure'
 
 /**
  * Self-service registration. The form exists only when the server allows it;
@@ -36,7 +37,7 @@ export const SignupPage = () => {
       await api.register(username(), password())
       await navigate('/')
     } catch (failure) {
-      const status = failure instanceof Response ? failure.status : null
+      const status = statusOf(failure)
       setError(
         status === 403
           ? 'Signups are closed on this server.'

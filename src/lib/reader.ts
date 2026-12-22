@@ -1482,6 +1482,7 @@ export const createReader = (filter: () => EntriesFilter) => {
     cancelRename,
     setRenameTitle,
     saveRename,
+    runWrite,
     writeError,
     dismissWriteError,
     offline,

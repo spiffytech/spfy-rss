@@ -221,7 +221,12 @@ export const FeedMenu = () => {
   }
 
   const onLogout = async (): Promise<void> => {
-    await api.logout()
+    try {
+      await api.logout()
+    } catch {
+      // Even a stale or unreachable server must not trap the reader here:
+      // signing out is a local navigation, and the next request re-checks auth.
+    }
     clearScrollMemory()
     closePanel()
     await navigate('/login')

@@ -12,5 +12,14 @@
  * (`server.ts`, tests, scripts), where the define does not exist.
  */
 declare const __BUILD_ID__: string | undefined
+declare const __REVISION__: string | undefined
 
 export const BUILD_ID: string = typeof __BUILD_ID__ === 'undefined' ? 'dev' : __BUILD_ID__
+
+/**
+ * The source revision (git commit) this build came from, for Honeybadger. It
+ * is intentionally separate from BUILD_ID: BUILD_ID is a per-build nonce for
+ * stale-client detection, while REVISION identifies the code for traceability
+ * and source-map matching.
+ */
+export const REVISION: string = typeof __REVISION__ === 'undefined' ? 'dev' : __REVISION__

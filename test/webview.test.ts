@@ -3141,6 +3141,135 @@ it('a failed poll keeps the last sidebar snapshot and says it is offline', async
   }
 }, 60_000)
 
+it('an offline poll on an empty view shows offline and recovers with an arrival', async () => {
+  setFixturePrefs({ hideReadItems: true, sort: 'oldest' })
+  const feedId = fixtureFeedId()
+  const handle = openDatabase(fixtureDbPath)
+  handle.sqlite.run('UPDATE entries SET read_at = 1 WHERE feed_id = ?', [feedId])
+  handle.sqlite.close()
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await view.navigate(`${BASE}/?feed=${feedId}`)
+    const empty = (await view.evaluate(
+      until(
+        `const text = document.querySelector('[data-testid="entry-list"]')?.textContent || ''
+        return text.includes('No entries.') ? 1 : 0`,
+        10_000,
+      ),
+    )) as number
+    expect(empty).toBe(1)
+
+    await view.evaluate(`(() => {
+      window.__unhandled = 0
+      window.addEventListener('unhandledrejection', () => { window.__unhandled++ })
+      window.__realFetch = window.fetch
+      window.fetch = () => Promise.reject(new TypeError('Failed to fetch'))
+      return true
+    })()`)
+    await Bun.sleep(1_100)
+    await view.evaluate(`(document.dispatchEvent(new Event('visibilitychange')), true)`)
+
+    const shown = (await view.evaluate(
+      until(`return document.querySelector('[data-testid="offline"]') ? 1 : 0`, 5_000),
+    )) as number
+    expect(shown).toBe(1)
+    await Bun.sleep(200)
+    expect(await view.evaluate('window.__unhandled')).toBe(0)
+
+    await view.evaluate(`(window.fetch = window.__realFetch, true)`)
+    const arrival = insertArrival('Offline recovery arrival')
+    await Bun.sleep(1_100)
+    await view.evaluate(`(document.dispatchEvent(new Event('visibilitychange')), true)`)
+
+    const cleared = (await view.evaluate(
+      until(`return document.querySelector('[data-testid="offline"]') ? 0 : 1`, 5_000),
+    )) as number
+    expect(cleared).toBe(1)
+    const appeared = (await view.evaluate(
+      until(`return document.querySelector('[data-entry-id="${arrival}"]') ? 1 : 0`, 5_000),
+    )) as number
+    expect(appeared).toBe(1)
+    expect(await view.evaluate('window.__unhandled')).toBe(0)
+  } finally {
+    await view.close()
+    restoreUnread()
+  }
+}, 60_000)
+
+it('a failed feed load shows a read error that retries in place', async () => {
+  restoreUnread()
+  setFixturePrefs({ hideReadItems: true, sort: 'oldest' })
+  const feedId = fixtureFeedId()
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await view.navigate(`${BASE}/`)
+    const home = (await view.evaluate(
+      until(`return document.querySelector('.app-sidebar a[href*="feed="]') ? 1 : 0`, 10_000),
+    )) as number
+    expect(home).toBe(1)
+
+    await view.evaluate(`(() => {
+      window.__unhandled = 0
+      window.addEventListener('unhandledrejection', () => { window.__unhandled++ })
+      window.__realFetch = window.fetch
+      window.fetch = (...args) => {
+        if (String(args[0]).includes('viewEntries')) {
+          return Promise.reject(new TypeError('Failed to fetch'))
+        }
+        return window.__realFetch(...args)
+      }
+      return true
+    })()`)
+    const clicked = (await view.evaluate(`(() => {
+      const link = [...document.querySelectorAll('.app-sidebar a')].find(
+        (a) => a.getAttribute('href') === ${JSON.stringify(`/?feed=${feedId}`)},
+      )
+      if (!link) return ''
+      link.click()
+      return link.getAttribute('href')
+    })()`)) as string
+    expect(clicked).toBe(`/?feed=${feedId}`)
+
+    const message = (await view.evaluate(
+      until(
+        `const el = document.querySelector('[data-testid="read-error"]')
+        return el ? el.textContent : ''`,
+        10_000,
+      ),
+    )) as string
+    expect(message).toContain('Can’t reach the server.')
+    const listText = (await view.evaluate(
+      `document.querySelector('[data-testid="entry-list"]')?.textContent || ''`,
+    )) as string
+    expect(listText).not.toContain('No entries.')
+    const chrome = (await view.evaluate(`({
+      toolbar: !!document.querySelector('header'),
+      sidebar: !!document.querySelector('[data-testid="feed-panel"]'),
+    })`)) as { toolbar: boolean; sidebar: boolean }
+    expect(chrome.toolbar).toBe(true)
+    expect(chrome.sidebar).toBe(true)
+    await Bun.sleep(200)
+    expect(await view.evaluate('window.__unhandled')).toBe(0)
+
+    await view.evaluate(`(window.fetch = window.__realFetch, true)`)
+    await view.click('[data-testid="read-error-retry"]')
+    const recovered = (await view.evaluate(
+      until(
+        `return !document.querySelector('[data-testid="read-error"]') &&
+          document.querySelectorAll('[data-entry-id]').length > 0 ? 1 : 0`,
+        10_000,
+      ),
+    )) as number
+    expect(recovered).toBe(1)
+    expect(await view.evaluate('window.__unhandled')).toBe(0)
+    expect(await view.evaluate(`location.search`)).toBe(`?feed=${feedId}`)
+  } finally {
+    await view.close()
+  }
+}, 60_000)
+
 it('the document title names the view', async () => {
   const view = new Bun.WebView({ width: 1100, height: 800 })
   try {

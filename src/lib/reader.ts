@@ -3,17 +3,17 @@
  *
  * Three mechanisms, and nothing else:
  *
- *  - **The list is a projection**, so the first document arrives with rows (the
- *    server awaits the read). Paging only appends: the derive receives the rows
- *    already on screen and asks for the missing page, so a row you have read
- *    cannot vanish from under you.
- *  - **Every mutation is an action with an optimistic guess.** The card and the
- *    sidebar show the expected value at once; the framework reverts the guess if
- *    the write is rejected and confirms it when the server's answer lands.
- *  - **The server's answer feeds the derive.** `markRead`, `markUnread` and
- *    `setStar` answer with the rows they wrote. The list's derive never re-reads
- *    them, so it re-produces from those answers and the winning guess is
- *    confirmed rather than discarded.
+ *  - **First page load vs. open list.** `initialPage` fetches page 1 for SSR,
+ *    navigation and explicit reloads; `list` holds the on-screen rows so paging,
+ *    arrivals and confirmed writes mutate it in place without re-reading rows
+ *    you already read.
+ *  - **Every mutation is an action with an optimistic guess.** `page` overlays
+ *    guesses on `list` and `panel` overlays guesses on sidebar counts; Solid
+ *    reverts a rejected guess automatically and reconciles a confirmed write
+ *    onto `list` without losing card DOM identity.
+ *  - **One client read boundary.** Every browser RPC read routes through
+ *    `runClientRead`, classifying transport, version-skew, auth and server
+ *    failures into state instead of leaking unhandled rejections.
  */
 import { isServer } from '@solidjs/web'
 import {
@@ -23,6 +23,8 @@ import {
   createOptimisticStore,
   createSignal,
   createStore,
+  deep,
+  reconcile,
   refresh,
   snapshot,
   untrack,
@@ -45,11 +47,19 @@ import type { EntrySummary, FeedPanelResult, ViewCursor } from '../shared/types'
 import { compareTitlesCI, computeUnreadCount } from '../shared/util'
 import { cancelScroll, noteUserScrollInput, scrollRoot, scrollToEntry, setScrollTop } from './nav'
 import { consumeBackForward, navigationWasBackForward } from './nav-intent'
+import {
+  classifyReadFailure,
+  shouldReportClientError,
+  statusOf,
+  type ReadFailureKind,
+  type ReadOutcome,
+} from './read-failure'
 import { cancelScrollRestore, clearScrollMemory } from './scroll-memory'
 import { checkVersion, updateAvailable } from './version'
 
-/** One screenful; scrolling asks for another. */
-const PAGE_SIZE = 100
+export { classifyReadFailure, shouldReportClientError }
+export type { ReadFailureKind, ReadOutcome }
+
 const POLL_MS = 60_000
 /** Must match the server's `entryIds` cap in `markRead` / `markUnread`. */
 const WRITE_BATCH_MAX = 500
@@ -88,6 +98,19 @@ type ListState = {
   /** The search matched nothing on all its words and fell back to any-word
    *  ranking: the rows on screen are near matches, and the list says so. */
   loose: boolean
+  /** Why the list could not be loaded, or null when it loaded. */
+  error: ReadFailureKind | null
+}
+
+const EMPTY_LIST_STATE: ListState = {
+  entries: [],
+  nextCursor: null,
+  viewKey: '',
+  gen: 0,
+  requestedMode: 'unread',
+  mode: 'unread',
+  loose: false,
+  error: null,
 }
 
 export type ReaderSession = {
@@ -111,27 +134,8 @@ export type ReaderSession = {
   renameTitle: string
   /** Add or edit feed dialog; null = closed. One form for both operations. */
   feedForm: { mode: 'add' | 'edit'; feedId: FeedId | null } | null
-  /**
-   * Read state the server answered with, keyed by id, for the list's derive.
-   *
-   * The list's derive never re-reads a row, so a mutation's answer has to be an
-   * input it can reproduce; otherwise the winning guess would be discarded at
-   * commit and the row would flip back. Written only by mark-read / mark-unread.
-   */
-  serverReadStatus: Record<EntryId, 'read' | 'unread'>
-  /** The same, for the star: written only by `setStar`. */
-  serverStarred: Record<EntryId, boolean>
-  /** Rows to hold; grows as you scroll. */
-  wanted: number
   /** Bumped to ask the list to start over from the newest row. */
   listGen: number
-}
-
-/** A rejection's status, whether it arrives as a Response or a wrapped error. */
-const statusOf = (error: unknown): number | null => {
-  if (error instanceof Response) return error.status
-  const status = (error as { status?: unknown } | null)?.status
-  return typeof status === 'number' ? status : null
 }
 
 /** What to tell the reader when a write is rejected. */
@@ -190,13 +194,10 @@ export const createReader = (filter: () => EntriesFilter) => {
     nextPageWanted: false,
     expandedIds: [],
     viewModeOverride: null,
-    serverReadStatus: {},
-    serverStarred: {},
     renameId: null,
     renameKind: null,
     renameTitle: '',
     feedForm: null,
-    wanted: PAGE_SIZE,
     listGen: 0,
   })
 
@@ -263,30 +264,7 @@ export const createReader = (filter: () => EntriesFilter) => {
   const viewKey = createMemo(() => filterIdentity(filter()))
 
   // ---- server data ----
-  /**
-   * A page fetched ahead of the list.
-   *
-   * The derive must not be the one waiting on the network: an async derive holds
-   * the frame it runs in until it lands, so a mark-read made while the next page
-   * was in flight stayed un-grey for the whole round trip. `loadMore` fetches
-   * outside the derive; the derive only consumes what is already here and so
-   * stays synchronous after the first page.
-   */
-  let prefetched: {
-    entries: EntrySummary[]
-    nextCursor: ViewCursor | null
-    from: string
-  } | null = null
-  /**
-   * A page staged for a window the server says has ended (`nextCursor` null).
-   *
-   * New entries in an oldest-first view land after the last row, so they can be
-   * fetched from the keyset cursor that row carries. Staged here, consumed by
-   * the derive, cleared with the prefetch it belongs to.
-   */
-  let tailAppend: ViewCursor | null = null
-  /**
-   * A page fetch is on the wire.
+  /** A page fetch is on the wire.
    *
    * Reactive on purpose: the end-of-list demand waits on it, so an attempt made
    * while a fetch was in flight is retried when the fetch settles. An effect
@@ -303,14 +281,45 @@ export const createReader = (filter: () => EntriesFilter) => {
    */
   let tailFetching = false
   let prefetchToken = 0
-  const cursorKey = (cursor: ViewCursor | null): string => (cursor ? JSON.stringify(cursor) : '')
   /** A reset (new view, re-read from the top) must not consume or block on an old page. */
   const resetPrefetch = (): void => {
     prefetchToken++
     setPrefetching(false)
     tailFetching = false
-    prefetched = null
-    tailAppend = null
+  }
+
+  // Connectivity and auth UI are client-only; server render has no prior state
+  // to keep and a write there is inert (and warns in dev). `ownedWrite` covers
+  // synchronous rejections inside `runClientRead` under dev diagnostics.
+  const [offline, setOffline] = createSignal(false, { ownedWrite: true })
+  const [sessionExpired, setSessionExpired] = createSignal(false, { ownedWrite: true })
+
+  /**
+   * The one place a client read is allowed to fail.
+   *
+   * `work` wraps only the RPC call, so a fetch `TypeError` with no HTTP status
+   * is genuinely a transport failure. Every read routes through here: the
+   * caller gets a classified outcome instead of an unhandled rejection, and
+   * offline/auth state is updated in one place.
+   */
+  const runClientRead = async <T>(work: () => Promise<T>): Promise<ReadOutcome<T>> => {
+    if (isServer) return { ok: true, value: await work() }
+    try {
+      const value = await work()
+      setOffline(false)
+      setSessionExpired(false)
+      return { ok: true, value }
+    } catch (error) {
+      const status = statusOf(error)
+      const staleClient = status === 401 || status === 403 ? false : await checkVersion()
+      const kind = classifyReadFailure(error, { staleClient })
+      if (kind === 'offline') setOffline(true)
+      else if (kind === 'unauthenticated') {
+        setOffline(false)
+        setSessionExpired(true)
+      }
+      return { ok: false, kind, error }
+    }
   }
 
   /**
@@ -341,178 +350,163 @@ export const createReader = (filter: () => EntriesFilter) => {
   }
 
   /**
-   * The list, as a projection in its *draft* form: the derive receives what is
-   * already on screen and appends only the page it does not have.
+   * Layer 1: the first page for a view, fetched only when the view, its
+   * generation or the requested mode changes. Background polls and paging
+   * never touch this derive.
    */
-  const [page, setPage] = createOptimisticStore<ListState>(
-    async (draft) => {
-      try {
-        // Read tracked state BEFORE the first await: reads after one see the
-        // snapshot taken when the compute started.
-        const key = viewKey()
-        const wanted = session.wanted
-        const gen = session.listGen
-        const mode = session.mode
-        // Plain copies, taken before the first await: a store read after one sees
-        // the snapshot from when the compute started.
-        const serverReadStatus = { ...session.serverReadStatus }
-        const serverStarred = { ...session.serverStarred }
-        // No view (the home page) means no window to read: asking would be a
-        // request for entries with no filter, which the server refuses.
-        if (!hasView(filter())) {
-          draft.viewKey = key
-          draft.gen = gen
-          draft.requestedMode = mode
-          draft.mode = 'unread'
-          draft.entries = []
-          draft.nextCursor = null
-          draft.loose = false
-          return
-        }
-        // A different view, a re-read from the top, or a mode switch starts over.
-        if (draft.viewKey !== key || draft.gen !== gen || draft.requestedMode !== mode) {
-          draft.viewKey = key
-          draft.gen = gen
-          draft.requestedMode = mode
-          draft.mode = mode
-          draft.entries = []
-          draft.nextCursor = null
-          draft.loose = false
-        }
-        // What the server answered for rows this session wrote. The derive never
-        // re-reads them, so this is how it re-produces the write. Applied before
-        // the first await: from there on the derive must not read the draft.
-        for (const row of draft.entries) {
-          const status = serverReadStatus[row.id]
-          if (status) row.status = status
-          if (row.id in serverStarred) row.starred = serverStarred[row.id]!
-        }
-        // The read mode is one fixed window, newest read first. It is not the
-        // feed's publish order and has no cursor. Once fetched it is just rows:
-        // a write re-applies above and never re-reads the window (so a card you
-        // un-read stays where it is, exactly as in the unread window). If
-        // nothing has been read, fall back to the normal unread window instead
-        // of showing an empty mode.
-        if (mode === 'recent') {
-          if (draft.mode === 'recent' && draft.entries.length > 0) return
-          // A previous pass fell back to unread: it is an ordinary unread
-          // window now, so let the paging code below continue it.
-          const fallback = draft.mode === 'unread' && draft.entries.length > 0
-          if (!fallback) {
-            const recent = await trackFetch(() => api.viewRecentReads(wire(filter())))
-            if (recent.entries.length > 0) {
-              draft.entries = snapshot(recent.entries)
-              draft.nextCursor = null
-              draft.loose = false
-              draft.mode = 'recent'
-              return
-            }
-            const first = await trackFetch(() => api.viewEntries(wire(filter()), null))
-            draft.entries = snapshot(first.entries)
-            draft.nextCursor = first.nextCursor
-            draft.loose = first.loose
-            draft.mode = 'unread'
-            return
-          }
-        }
+  const initialPage = createMemo(async (): Promise<ListState> => {
+    // Tracked inputs, all read before the first await.
+    const key = viewKey()
+    const gen = session.listGen
+    const mode = session.mode
+    const activeFilter = wire(filter())
 
-        // The window's rows, and how many: read once, before the first await. The
-        // draft's own keys are this derive's output, not dependencies, and a read
-        // of them after an await is untracked state (UNTRACKED_READ_AFTER_AWAIT).
-        const rows = draft.entries
-        let count = rows.length
-        let cursor = wire(draft.nextCursor)
-        // A page staged for a window the server reported as ended. Readings of
-        // the plain variables above are untracked, so take the snapshot here.
-        let tail = tailAppend === null ? null : wire(tailAppend)
-        if (count === 0) {
-          const first = await trackFetch(() => api.viewEntries(wire(filter()), null))
-          draft.entries = snapshot(first.entries)
-          draft.nextCursor = first.nextCursor
-          draft.loose = first.loose
-        } else {
-          while (count < wanted) {
-            // Continue from the server's cursor, or — once it has run out — from
-            // the staged tail page an idle poll fetched for precisely that spot.
-            const at = cursor ?? tail
-            const staged = prefetched
-            const ahead = staged && staged.from === cursorKey(at) ? staged : null
-            if (!ahead && staged) {
-              // Fetched for a window this one is no longer: the page is already
-              // on screen (another poll's append landed first) or no longer
-              // continues from here. Drop it — left staged, it would both be
-              // applied again and block every later poll behind `prefetched`.
-              prefetched = null
-              tailAppend = null
-              tail = null
-            }
-            if (ahead) {
-              prefetched = null
-              tail = null
-              tailAppend = null
-              appendUnique(rows, snapshot(ahead.entries))
-              count += ahead.entries.length
-              draft.nextCursor = ahead.nextCursor
-              cursor = wire(ahead.nextCursor)
-              if (ahead.entries.length === 0) break
-              continue
-            }
-            if (!cursor) break
-            const next = await trackFetch(() => api.viewEntries(wire(filter()), wire(cursor)))
-            appendUnique(rows, snapshot(next.entries))
-            count += next.entries.length
-            draft.nextCursor = next.nextCursor
-            cursor = wire(next.nextCursor)
-            if (next.entries.length === 0) break
-          }
-        }
-      } catch (error) {
-        // The list's half of the stale-client case: keep the rows on screen.
-        if (await checkVersion()) return
-        throw error
+    // No view (the home page) means no window to read: asking would be a
+    // request for entries with no filter, which the server refuses.
+    if (!hasView(activeFilter)) {
+      return {
+        viewKey: key,
+        gen,
+        requestedMode: mode,
+        mode: 'unread',
+        entries: [],
+        nextCursor: null,
+        loose: false,
+        error: null,
       }
-    },
-    {
-      entries: [],
-      nextCursor: null,
-      viewKey: '',
-      gen: 0,
-      requestedMode: 'unread',
+    }
+
+    // The read mode is one fixed window, newest read first. It is not the
+    // feed's publish order and has no cursor. If nothing has been read, fall
+    // back to the normal unread window instead of showing an empty mode.
+    if (mode === 'recent') {
+      const recent = await runClientRead(() => trackFetch(() => api.viewRecentReads(activeFilter)))
+      if (!recent.ok) {
+        return {
+          viewKey: key,
+          gen,
+          requestedMode: mode,
+          mode: 'recent',
+          entries: [],
+          nextCursor: null,
+          loose: false,
+          error: recent.kind,
+        }
+      }
+      if (recent.value.entries.length > 0) {
+        return {
+          viewKey: key,
+          gen,
+          requestedMode: mode,
+          mode: 'recent',
+          entries: snapshot(recent.value.entries),
+          nextCursor: null,
+          loose: false,
+          error: null,
+        }
+      }
+      const first = await runClientRead(() => trackFetch(() => api.viewEntries(activeFilter, null)))
+      if (!first.ok) {
+        return {
+          viewKey: key,
+          gen,
+          requestedMode: mode,
+          mode: 'unread',
+          entries: [],
+          nextCursor: null,
+          loose: false,
+          error: first.kind,
+        }
+      }
+      return {
+        viewKey: key,
+        gen,
+        requestedMode: mode,
+        mode: 'unread',
+        entries: snapshot(first.value.entries),
+        nextCursor: first.value.nextCursor,
+        loose: first.value.loose,
+        error: null,
+      }
+    }
+
+    const first = await runClientRead(() => trackFetch(() => api.viewEntries(activeFilter, null)))
+    if (!first.ok) {
+      return {
+        viewKey: key,
+        gen,
+        requestedMode: mode,
+        mode: 'unread',
+        entries: [],
+        nextCursor: null,
+        loose: false,
+        error: first.kind,
+      }
+    }
+    return {
+      viewKey: key,
+      gen,
+      requestedMode: mode,
       mode: 'unread',
-      loose: false,
-    },
-  )
+      entries: snapshot(first.value.entries),
+      nextCursor: first.value.nextCursor,
+      loose: first.value.loose,
+      error: null,
+    }
+  })
+
+  /**
+   * Layer 2: the source of truth for the list. A synchronized writable derived
+   * store over the first page; paging, arrivals and confirmed writes mutate it
+   * directly.
+   */
+  const [list, setList] = createStore<ListState>((draft) => {
+    const init = initialPage()
+    // If a deploy happened under an open view that already has rows, keep them
+    // readable while the reload banner shows.
+    if (init.error === 'stale' && draft.viewKey === init.viewKey && draft.entries.length > 0) {
+      draft.gen = init.gen
+      draft.requestedMode = init.requestedMode
+      return
+    }
+    return reconcile(snapshot(init))(draft)
+  }, EMPTY_LIST_STATE)
+
+  /**
+   * Layer 3: read and star guesses over `list`, keeping row identity stable
+   * across updates and guesses.
+   */
+  const [page, setPage] = createOptimisticStore<ListState>((draft) => {
+    deep(list)
+    return reconcile(snapshot(list))(draft)
+  }, EMPTY_LIST_STATE)
+
   /**
    * The sidebar snapshot.
    *
    * A server function that no longer exists (a deploy under an open tab) answers
-   * 409, which the RPC client throws as "not part of the deployment". Unhandled,
-   * that escaped as an uncaught exception on every idle poll. Ask the version
-   * endpoint instead: keep the snapshot already on screen and let the shell show
-   * its reload notice.
+   * 409, which the RPC client throws as "not part of the deployment". Ask the
+   * version endpoint instead: keep the snapshot already on screen and let the
+   * shell show its reload notice.
    *
-   * Any other failed read is a connectivity problem, not news: keep the last
-   * snapshot and say we are offline until the next good read. Without that, a
-   * blip made every poll reject into nothing.
+   * Any other failed read keeps the last snapshot; offline and session-expired
+   * state are managed by runClientRead.
    */
-  const [offline, setOffline] = createSignal(false)
   let lastPanel: FeedPanelResult | null = null
   const [panel, setPanel] = createOptimisticStore<FeedPanelResult>(async () => {
-    try {
-      const next = await api.viewPanel(currentFeedId())
-      lastPanel = next
-      // Connectivity UI is client-only; server render has no prior panel to
-      // keep offline, and a write here is inert (and warns in dev).
-      if (!isServer) setOffline(false)
-      return next
-    } catch (error) {
-      if (lastPanel !== null && (await checkVersion())) return lastPanel
-      if (lastPanel !== null) {
-        if (!isServer) setOffline(true)
-        return lastPanel
-      }
-      throw error
+    const feedId = currentFeedId()
+    const outcome = await runClientRead(() => api.viewPanel(feedId))
+    if (outcome.ok) {
+      lastPanel = outcome.value
+      return outcome.value
     }
+    if (lastPanel !== null) {
+      // A background 5xx poll blip still shows the retrying pill and clears on
+      // the next healthy poll.
+      if (outcome.kind === 'fault' && !isServer) setOffline(true)
+      return lastPanel
+    }
+    throw outcome.error
   }, null)
 
   const entries = (): EntrySummary[] => page.entries
@@ -678,10 +672,9 @@ export const createReader = (filter: () => EntriesFilter) => {
   /**
    * Mark these read.
    *
-   * The card and the sidebar move now. The server's answer lands inside the same
-   * transaction, which is what makes the guesses confirmed rather than reverted:
-   * the list's derive never re-reads a row, so the answer is how it reproduces
-   * the write.
+   * The card and the sidebar move now; the server's confirmed statuses write
+   * back into `list` inside the same action so the optimistic guess settles
+   * onto the committed row without re-fetching the window.
    */
   const markRead = (entryIds: EntryId[]): void => {
     const rows = writable(entryIds, 'read')
@@ -698,10 +691,14 @@ export const createReader = (filter: () => EntriesFilter) => {
         for (const chunk of chunks([...ids], WRITE_BATCH_MAX)) {
           written.push(...snapshot(yield api.markRead(chunk)))
         }
-        setSession((draft) => {
-          for (const row of written) draft.serverReadStatus[row.id] = row.status
+        const byId = new Map(written.map((row) => [row.id, row.status]))
+        setList((draft) => {
+          for (const row of draft.entries) {
+            const status = byId.get(row.id)
+            if (status) row.status = status
+          }
         })
-        yield Promise.all([refresh(page), refresh(panel)])
+        yield refresh(panel)
       })(),
     )
   }
@@ -722,10 +719,14 @@ export const createReader = (filter: () => EntriesFilter) => {
         for (const chunk of chunks([...ids], WRITE_BATCH_MAX)) {
           written.push(...snapshot(yield api.markUnread(chunk)))
         }
-        setSession((draft) => {
-          for (const row of written) draft.serverReadStatus[row.id] = row.status
+        const byId = new Map(written.map((row) => [row.id, row.status]))
+        setList((draft) => {
+          for (const row of draft.entries) {
+            const status = byId.get(row.id)
+            if (status) row.status = status
+          }
         })
-        yield Promise.all([refresh(page), refresh(panel)])
+        yield refresh(panel)
       })(),
     )
   }
@@ -926,11 +927,16 @@ export const createReader = (filter: () => EntriesFilter) => {
           const target = draft.entries.find((candidate) => candidate.id === entryId)
           if (target) target.starred = next
         })
-        const written = snapshot(yield api.setStar(entryId, next))
-        setSession((draft) => {
-          for (const row of written) draft.serverStarred[row.id] = row.starred
+        const written: Awaited<ReturnType<typeof api.setStar>> = snapshot(
+          yield api.setStar(entryId, next),
+        )
+        const byId = new Map(written.map((row) => [row.id, row.starred]))
+        setList((draft) => {
+          for (const row of draft.entries) {
+            const starred = byId.get(row.id)
+            if (starred !== undefined) row.starred = starred
+          }
         })
-        yield refresh(page)
       })(),
     )
   }
@@ -938,43 +944,33 @@ export const createReader = (filter: () => EntriesFilter) => {
   // ---- paging ----
 
   /**
-   * Scroll further: fetch the next page now, and grow the window only once it is
-   * here. Fetching inside the derive instead held the frame — and every mark-read
+   * Scroll further: fetch the next page now, and append it once it is here.
+   * Fetching inside the derive instead held the frame — and every mark-read
    * in it — until the page landed.
    */
   const loadMore = (): void => {
-    if (page.mode !== 'unread') return
-    const cursor = page.nextCursor
-    if (!cursor) return
-    // A page fetched for a tail that has since changed is useless.
-    if (prefetched && prefetched.from !== cursorKey(cursor)) prefetched = null
-    // Already fetched or fetching: nothing to ask for. The demand survives, so
-    // this page is retried when the fetch settles.
-    if (prefetching() || prefetched) return
+    if (list.mode !== 'unread' || list.error !== null) return
+    const cursor = list.nextCursor
+    if (!cursor || prefetching()) return
     const token = prefetchToken
+    const expectedKey = list.viewKey
+    const expectedGen = list.gen
     setPrefetching(true)
     // This attempt owns the demand. Cleared only past the guards above, so an
     // attempt that could not start leaves it for the next state change.
     setSession((draft) => {
       draft.nextPageWanted = false
     })
-    void trackFetch(() => api.viewEntries(wire(filter()), wire(cursor))).then(
-      (next) => {
+    void runClientRead(() => trackFetch(() => api.viewEntries(wire(filter()), wire(cursor)))).then(
+      (outcome) => {
         if (token !== prefetchToken) return
         setPrefetching(false)
-        prefetched = {
-          entries: next.entries,
-          nextCursor: next.nextCursor,
-          from: cursorKey(cursor),
-        }
-        // Only now does the window grow, and the derive appends without waiting.
-        setSession((draft) => {
-          draft.wanted += PAGE_SIZE
+        if (list.viewKey !== expectedKey || list.gen !== expectedGen) return
+        if (!outcome.ok) return
+        setList((draft) => {
+          appendUnique(draft.entries, snapshot(outcome.value.entries))
+          draft.nextCursor = outcome.value.nextCursor
         })
-        refresh(page)
-      },
-      () => {
-        if (token === prefetchToken) setPrefetching(false)
       },
     )
   }
@@ -1059,10 +1055,7 @@ export const createReader = (filter: () => EntriesFilter) => {
       // which then reads a window for a view the reader has not opened.
       if (draft.expandedIds.length > 0) draft.expandedIds = []
       draft.viewModeOverride = null
-      draft.wanted = PAGE_SIZE
       draft.nextPageWanted = false
-      draft.serverReadStatus = {}
-      draft.serverStarred = {}
       if (bumpGen) draft.listGen = draft.listGen + 1
     })
   }
@@ -1106,7 +1099,6 @@ export const createReader = (filter: () => EntriesFilter) => {
    */
   const reloadList = (): void => {
     startFreshView(true, true)
-    refresh(page)
   }
 
   // ---- writes that change the view ----
@@ -1251,7 +1243,9 @@ export const createReader = (filter: () => EntriesFilter) => {
     await runWrite('unsubscribe from that feed', async () => {
       await api.unsubscribe(feedId)
       refresh(panel)
-      refresh(page)
+      setSession((draft) => {
+        draft.listGen = draft.listGen + 1
+      })
     })
   }
 
@@ -1272,20 +1266,31 @@ export const createReader = (filter: () => EntriesFilter) => {
       // an explicit retry after rows have been read. A generation bump is what
       // makes the window fetch again instead of keeping the fallback rows.
       if (mode === 'recent' && page.mode === 'unread') {
+        resetPrefetch()
         setSession((draft) => {
           draft.listGen = draft.listGen + 1
         })
-        resetPrefetch()
-        refresh(page)
       }
       return
     }
     resetPrefetch()
     setSession((draft) => {
       draft.mode = mode
-      draft.wanted = PAGE_SIZE
       draft.nextPageWanted = false
     })
+  }
+
+  /**
+   * A back/forward full load cannot be seen by the server: the document
+   * arrives unread-only, and the client asks for the mode the navigation
+   * intent selected.
+   */
+  const syncHydratedMode = (): void => {
+    if (page.requestedMode !== session.mode) {
+      setSession((draft) => {
+        draft.listGen = draft.listGen + 1
+      })
+    }
   }
 
   // ---- idle refresh ----
@@ -1313,44 +1318,40 @@ export const createReader = (filter: () => EntriesFilter) => {
    * non-null there are pages already queued, and scrolling is the way to them.
    */
   const appendArrivals = async (): Promise<void> => {
-    if (page.mode !== 'unread') return
+    if (offline() || updateAvailable() || sessionExpired()) return
+    if (list.error !== null || list.mode !== 'unread') return
     if (filter().search || sortOrder() !== 'oldest') return
-    if (!hasView(filter()) || page.viewKey !== viewKey()) return
+    if (!hasView(filter()) || list.viewKey !== viewKey()) return
     // A fetch already owns the window; the next poll can advise.
-    if (prefetching() || prefetched || tailFetching) return
-    if (page.nextCursor) return
-    const rows = page.entries
-    if (rows.length === 0) {
-      // An empty view has no tail to continue from: ask for page 1 again.
-      refresh(page)
-      return
-    }
-    const last = rows[rows.length - 1]!
-    const from: ViewCursor = { publishedAt: last.publishedAt, id: last.id }
+    if (prefetching() || tailFetching) return
+    if (list.nextCursor !== null) return
+    const rows = list.entries
+    const last = rows.length > 0 ? rows[rows.length - 1]! : null
+    const from: ViewCursor | null = last ? { publishedAt: last.publishedAt, id: last.id } : null
     const token = prefetchToken
+    const expectedKey = list.viewKey
+    const expectedGen = list.gen
     tailFetching = true
-    let next
-    try {
-      next = await api.viewEntries(wire(filter()), wire(from))
-    } catch {
-      // A poll that cannot read is not the reader's news; the next one retries.
+    const outcome = await (async () => {
+      try {
+        return await runClientRead(() => api.viewEntries(wire(filter()), wire(from)))
+      } finally {
+        if (token === prefetchToken) tailFetching = false
+      }
+    })()
+    if (
+      !outcome.ok ||
+      token !== prefetchToken ||
+      list.viewKey !== expectedKey ||
+      list.gen !== expectedGen ||
+      outcome.value.entries.length === 0
+    )
       return
-    } finally {
-      // A reset already cleared it; only this fetch's own end may re-open the
-      // tail, or a reset's successor would find it held shut by a dead poll.
-      if (token === prefetchToken) tailFetching = false
-    }
-    if (token !== prefetchToken || next.entries.length === 0) return
-    prefetched = {
-      entries: next.entries,
-      nextCursor: next.nextCursor,
-      from: cursorKey(from),
-    }
-    tailAppend = from
-    setSession((draft) => {
-      draft.wanted = Math.max(draft.wanted, rows.length + next.entries.length)
+    setList((draft) => {
+      appendUnique(draft.entries, snapshot(outcome.value.entries))
+      draft.nextCursor = outcome.value.nextCursor
+      if (from === null) draft.loose = outcome.value.loose
     })
-    refresh(page)
   }
 
   /**
@@ -1383,7 +1384,14 @@ export const createReader = (filter: () => EntriesFilter) => {
         pollDeferred = true
         return
       }
-      void refresh(panel).then(appendArrivals)
+      void refresh(panel).then(() => {
+        if (offline() || updateAvailable() || sessionExpired()) return
+        if (list.error === 'offline') {
+          reloadList()
+          return
+        }
+        return appendArrivals()
+      })
     }
 
     runDeferredPoll = () => {
@@ -1461,6 +1469,7 @@ export const createReader = (filter: () => EntriesFilter) => {
     reloadList,
     scrollListToTop,
     setReadMode,
+    syncHydratedMode,
     setViewMode,
     setSort,
     setHideReadItems,
@@ -1476,6 +1485,7 @@ export const createReader = (filter: () => EntriesFilter) => {
     writeError,
     dismissWriteError,
     offline,
+    sessionExpired,
     unsubscribe,
     startIdleRefresh,
   }

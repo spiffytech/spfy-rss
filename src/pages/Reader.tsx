@@ -1,4 +1,4 @@
-import { Loading, Show, createEffect, createMemo, createSignal, onSettled, refresh } from 'solid-js'
+import { Errored, Loading, Show, createEffect, createMemo, createSignal, onSettled } from 'solid-js'
 import { useLocation } from '@solidjs/router'
 
 import { filterIdentity, hasView as sharedHasView, parseFilterFromUrl } from '../shared/filter'
@@ -72,7 +72,7 @@ export const ReaderPage = () => {
     // A back/forward full load cannot be seen by the server: the document
     // arrives unread-only, and the client asks for the mode the navigation
     // intent selected.
-    if (r.page.requestedMode !== r.session.mode) refresh(r.page)
+    r.syncHydratedMode()
     const stopMemory = installScrollMemory({
       viewKey: r.viewKey,
       ensureEntry: r.ensureEntry,
@@ -287,6 +287,21 @@ export const ReaderPage = () => {
             </div>
           </Show>
 
+          <Show when={r.sessionExpired() && r.page.error !== 'unauthenticated'}>
+            <div
+              role="status"
+              data-testid="session-expired"
+              class="fixed inset-x-0 bottom-16 z-50 flex justify-center px-3 pointer-events-none"
+            >
+              <span class="pointer-events-auto rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 shadow-lg">
+                Your session expired —{' '}
+                <a href="/login" class="underline underline-offset-2">
+                  Sign in
+                </a>
+              </span>
+            </div>
+          </Show>
+
           <div class="relative grid grid-cols-1 md:grid-cols-[var(--sidebar-w)_1fr] gap-x-3 min-h-0 overflow-hidden">
             {/* Sidebar: static column on md+, off-canvas drawer on mobile toggled by
             display. The drawer is hidden until opened. */}
@@ -355,9 +370,28 @@ export const ReaderPage = () => {
                 {/* No identity filter means no view: the home page is a set of links,
                 not a list of entries. Everything below it in this component only
                 makes sense once a feed, category, section or search is chosen. */}
-                <Show when={hasView()} fallback={<Home />}>
-                  <EntryList />
-                </Show>
+                <Errored
+                  fallback={(_err, reset) => (
+                    <div
+                      role="alert"
+                      data-testid="pane-errored"
+                      class="px-4 py-6 text-sm text-gray-600"
+                    >
+                      <p>Something went wrong displaying this view.</p>
+                      <button
+                        type="button"
+                        class="mt-2 min-h-11 px-3 rounded-lg bg-gray-100 text-ink hover:bg-gray-200 cursor-pointer"
+                        onClick={reset}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                >
+                  <Show when={hasView()} fallback={<Home />}>
+                    <EntryList />
+                  </Show>
+                </Errored>
               </div>
             </div>
           </div>

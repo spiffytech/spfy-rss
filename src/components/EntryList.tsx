@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onSettled } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, onSettled } from 'solid-js'
 import { useSearchParams } from '@solidjs/router'
 
 import { EntryItem } from './EntryItem'
@@ -43,6 +43,61 @@ export const EntryList = () => {
 
   return (
     <div data-testid="entry-list" class="flex flex-col gap-y-1 px-2 md:px-0 pb-[100dvh]">
+      <Show when={r.page.error}>
+        {(error) => (
+          <div
+            role="alert"
+            data-testid="read-error"
+            class="mx-2 my-2 flex flex-col items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-900"
+          >
+            <Switch>
+              <Match when={error() === 'offline'}>
+                <p>Can’t reach the server.</p>
+                <button
+                  type="button"
+                  data-testid="read-error-retry"
+                  class="min-h-11 px-3 rounded-lg bg-white text-ink border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                  onClick={() => r.reloadList()}
+                >
+                  Retry
+                </button>
+              </Match>
+              <Match when={error() === 'unauthenticated'}>
+                <p>Your session expired.</p>
+                <a
+                  href="/login"
+                  data-testid="read-error-signin"
+                  class="inline-flex items-center min-h-11 px-3 rounded-lg bg-white text-ink border border-amber-300 hover:bg-amber-100"
+                >
+                  Sign in
+                </a>
+              </Match>
+              <Match when={error() === 'stale'}>
+                <p>The reader was updated — reload to continue.</p>
+                <button
+                  type="button"
+                  data-testid="read-error-reload"
+                  class="min-h-11 px-3 rounded-lg bg-white text-ink border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                  onClick={() => location.reload()}
+                >
+                  Reload
+                </button>
+              </Match>
+              <Match when={error() === 'forbidden' || error() === 'fault'}>
+                <p>Couldn’t load entries.</p>
+                <button
+                  type="button"
+                  data-testid="read-error-retry"
+                  class="min-h-11 px-3 rounded-lg bg-white text-ink border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                  onClick={() => r.reloadList()}
+                >
+                  Retry
+                </button>
+              </Match>
+            </Switch>
+          </div>
+        )}
+      </Show>
       {/* A relaxed search makes a different promise about the rows below: say
           so, instead of letting near matches read as matches. */}
       <Show when={r.page.loose && r.entries().length > 0}>
@@ -53,6 +108,7 @@ export const EntryList = () => {
       <Show
         when={
           mounted() &&
+          r.page.error === null &&
           r.entries().length === 0 &&
           r.page.requestedMode === r.session.mode &&
           r.page.mode !== 'recent'
@@ -120,6 +176,7 @@ export const EntryList = () => {
           queued the menu command is the way in, so the button does not move. */}
       <Show
         when={
+          r.page.error === null &&
           r.page.mode === 'unread' &&
           r.page.nextCursor === null &&
           r.page.requestedMode === r.session.mode &&

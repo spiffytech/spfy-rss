@@ -17,8 +17,11 @@ export const EntryList = () => {
   const r = useReader()
   const { loadMore, wantNextPage } = r
   const [mounted, setMounted] = createSignal(false)
+  let sentinelEl: HTMLDivElement | undefined
   onSettled(() => {
     setMounted(true)
+    if (!sentinelEl) return
+    return observeSentinel(sentinelEl, wantNextPage)
   })
   /**
    * The card whose actions menu is open. One at a time, and it owns the anchor
@@ -155,21 +158,7 @@ export const EntryList = () => {
         id="entry-sentinel"
         class="h-1 w-full"
         ref={(element) => {
-          // Observe after the element is in the document: a ref runs before it
-          // is attached, so looking up the scroll root here finds nothing and
-          // the sentinel never intersects. A microtask is the smallest way to
-          // get past the attach; a ref owns nothing, so Solid forbids creating
-          // an effect (`onSettled`) inside one. The returned cleanup tears the
-          // observer down with the element.
-          let stop: (() => void) | undefined
-          let cancelled = false
-          queueMicrotask(() => {
-            if (!cancelled) stop = observeSentinel(element, wantNextPage)
-          })
-          return () => {
-            cancelled = true
-            stop?.()
-          }
+          sentinelEl = element
         }}
       />
       {/* Only when the unread window is actually exhausted. With more pages

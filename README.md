@@ -39,25 +39,25 @@ Everything runs from the repository root: one package, one lockfile.
 
 Environment (all documented, with defaults, in `.env.example`):
 
-| Variable                                      | Meaning                                                                               |
-| --------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `SESSION_SECRET`                              | HMAC key for session cookies. Required in every run.                                  |
-| `READER_DB_PATH`                              | SQLite file (default `./data/reader.sqlite`).                                         |
-| `PORT`                                        | HTTP port (default `5173`; the container sets `3000`).                                |
-| `SIGNUP_FIRST_ONLY`                           | `1` (default): only the signup that bootstraps an empty instance. `0`: open to all.   |
-| `READER_ALLOW_PRIVATE_ORIGINS`                | Comma list of exact origins allowed on private addresses. Off by default.             |
-| `READER_PUBLIC_URL`                           | Public origin WebSub hubs POST back to. Empty = no WebSub.                            |
-| `SCHEDULER_ENABLED`                           | `0` pauses the poll loop (same as the `.scheduler-off` flag).                         |
-| `SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL`      | Fastest per-feed poll, minutes (5).                                                   |
-| `SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL`      | Slowest per-feed poll / staleness ceiling (1440).                                     |
-| `SCHEDULER_ENTRY_FREQUENCY_FACTOR`            | Multiplies expected items/day (1).                                                    |
-| `SCHEDULER_LEARNING_WINDOW_DAYS`              | Publish-rate learning window (90).                                                    |
-| `SCHEDULER_RATE_HALF_LIFE_DAYS`               | Item-rate EMA half-life (7).                                                          |
-| `SCHEDULER_FAILING_FEED_MAX_INTERVAL_MINUTES` | Failure-probe backoff ceiling (10080).                                                |
-| `SCHEDULER_MAX_TICK_AGE_MINUTES`              | `/health/scheduler` 503 threshold (5).                                                |
-| `POLLING_PARSING_ERROR_LIMIT`                 | Skip feeds at/above this error streak (0 = never).                                    |
-| `MINIFLUX_SCHEDULER_NTFY_URL`                 | Legacy alias of `SCHEDULER_NTFY_URL` (ntfy topic for scheduler alerts; empty = off).  |
-| `HONEYBADGER_API_KEY`                         | Honeybadger project ingestion key; empty disables server and browser error reporting. |
+| Variable                                      | Meaning                                                                                                 |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `SESSION_SECRET`                              | HMAC key for session cookies. Required in every run.                                                    |
+| `READER_DB_PATH`                              | SQLite file (default `./data/reader.sqlite`).                                                           |
+| `PORT`                                        | HTTP port (default `5173`; the container sets `3000`).                                                  |
+| `SIGNUP_FIRST_ONLY`                           | `1` (default): only the signup that bootstraps an empty instance. `0`: open to all.                     |
+| `READER_ALLOW_PRIVATE_ORIGINS`                | Comma list of exact origins allowed on private addresses. Off by default.                               |
+| `READER_PUBLIC_URL`                           | Public origin WebSub hubs POST back to. Empty = no WebSub.                                              |
+| `SCHEDULER_ENABLED`                           | `0` pauses the poll loop (same as the `.scheduler-off` flag).                                           |
+| `SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL`      | Fastest per-feed poll, minutes (5).                                                                     |
+| `SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL`      | Slowest per-feed poll / staleness ceiling (1440).                                                       |
+| `SCHEDULER_ENTRY_FREQUENCY_FACTOR`            | Multiplies expected items/day (1).                                                                      |
+| `SCHEDULER_LEARNING_WINDOW_DAYS`              | Publish-rate learning window (90).                                                                      |
+| `SCHEDULER_RATE_HALF_LIFE_DAYS`               | Item-rate EMA half-life (7).                                                                            |
+| `SCHEDULER_FAILING_FEED_MAX_INTERVAL_MINUTES` | Failure-probe backoff ceiling (10080).                                                                  |
+| `SCHEDULER_MAX_TICK_AGE_MINUTES`              | `/health/scheduler` 503 threshold (5).                                                                  |
+| `POLLING_PARSING_ERROR_LIMIT`                 | Skip feeds at/above this error streak (0 = never).                                                      |
+| `MINIFLUX_SCHEDULER_NTFY_URL`                 | Legacy alias of `SCHEDULER_NTFY_URL` (ntfy topic for scheduler alerts; empty = off).                    |
+| `HONEYBADGER_API_KEY`                         | Honeybadger project ingestion key; empty disables server/browser errors and sampled diagnostics events. |
 
 ## Run
 

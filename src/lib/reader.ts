@@ -32,7 +32,10 @@ import {
 
 import * as api from '../server/actions'
 
-import { shouldAutoRead } from '../shared/reading'
+import {
+  autoReadBlockReason as sharedAutoReadBlockReason,
+  type AutoReadBlockReason,
+} from '../shared/reading'
 import { filterIdentity, hasView, searchScopeLabel, type EntriesFilter } from '../shared/filter'
 import type { CategoryId, EntryId, FeedId } from '../shared/ids'
 import {
@@ -55,6 +58,7 @@ import {
   type ReadOutcome,
 } from './read-failure'
 import { cancelScrollRestore, clearScrollMemory } from './scroll-memory'
+import { noteReaderWrite } from './diagnostics'
 import { checkVersion, updateAvailable } from './version'
 
 export { classifyReadFailure, shouldReportClientError }
@@ -493,6 +497,7 @@ export const createReader = (filter: () => EntriesFilter) => {
    * state are managed by runClientRead.
    */
   let lastPanel: FeedPanelResult | null = null
+  let readCommittedPanel: (() => FeedPanelResult | null) | null = null
   const [panel, setPanel] = createOptimisticStore<FeedPanelResult>(async () => {
     const feedId = currentFeedId()
     const outcome = await runClientRead(() => api.viewPanel(feedId))
@@ -500,16 +505,42 @@ export const createReader = (filter: () => EntriesFilter) => {
       lastPanel = outcome.value
       return outcome.value
     }
+    // The committed store still holds what the screen shows: the SSR-hydrated
+    // panel before any client read, or the last successful refresh. Keep it on
+    // a failed read instead of throwing the sidebar away. A background 5xx poll
+    // blip still shows the retrying pill and clears on the next healthy poll.
+    if (lastPanel === null) lastPanel = readCommittedPanel?.() ?? null
     if (lastPanel !== null) {
-      // A background 5xx poll blip still shows the retrying pill and clears on
-      // the next healthy poll.
       if (outcome.kind === 'fault' && !isServer) setOffline(true)
       return lastPanel
     }
     throw outcome.error
   }, null)
+  readCommittedPanel = () =>
+    untrack(() => {
+      try {
+        return snapshot(panel) ?? null
+      } catch {
+        return null
+      }
+    })
 
   const entries = (): EntrySummary[] => page.entries
+
+  /** Structural state for diagnostics; no titles, URLs or search terms. */
+  const diagnosticSnapshot = (): Record<string, unknown> =>
+    untrack(() => ({
+      view_mode: effectiveViewMode(),
+      page_mode: page.mode,
+      entry_count: entries().length,
+      unread_entry_count: entries().filter((entry) => entry.status === 'unread').length,
+      search_active: Boolean(filter().search),
+      keep_unread_count: keepUnreadIds.size,
+      offline: offline(),
+      session_expired: sessionExpired(),
+      write_error: writeError() !== null,
+      user_has_scrolled: userHasScrolled,
+    }))
 
   /** A read for the current search is on the wire. */
   const searching = (): boolean => Boolean(filter().search) && fetching()
@@ -612,14 +643,21 @@ export const createReader = (filter: () => EntriesFilter) => {
    * not order two reads). The poll defers instead, and the last write re-arms it.
    */
   const runWrite = async (what: string, work: () => Promise<unknown>): Promise<boolean> => {
+    const started = Date.now()
     writesInFlight++
     try {
       await work()
       setWriteError(null)
+      noteReaderWrite(what, Date.now() - started, null)
       return true
     } catch (error) {
+      const durationMs = Date.now() - started
       const staleClient = await checkVersion()
       setWriteError(describeWriteFailure(error, what, { staleClient }))
+      noteReaderWrite(what, durationMs, {
+        kind: classifyReadFailure(error, { staleClient }),
+        status: statusOf(error),
+      })
       return false
     } finally {
       writesInFlight--
@@ -745,6 +783,32 @@ export const createReader = (filter: () => EntriesFilter) => {
   }
 
   /**
+   * Why this entry may not be marked read automatically, or null when it may.
+   * The reason codes feed the scroll-pass diagnostics without changing policy.
+   */
+  const autoReadBlockReason = (
+    entryId: EntryId,
+    viaScroll = false,
+    opts: { ignoreFeedSetting?: boolean; explicit?: boolean } = {},
+  ): AutoReadBlockReason | 'search' | 'missing' | null => {
+    // Never auto-read during a search — scrolling results shouldn't mark matches.
+    if (filter().search) return 'search'
+    const entry = entries().find((candidate) => candidate.id === entryId)
+    if (!entry) return 'missing'
+    return sharedAutoReadBlockReason({
+      viewMode: effectiveViewMode(),
+      userHasScrolled: viaScroll ? userHasScrolled : true,
+      disabledAutoReadFeeds: (panel.userPrefs.disabledAutoReadFeeds ?? []) as FeedId[],
+      keepUnreadIds: [...keepUnreadIds],
+      feedId: entry.feedId,
+      entryId,
+      status: entry.status === 'unread' ? 'unread' : 'read',
+      ignoreFeedSetting: opts.ignoreFeedSetting,
+      explicit: opts.explicit,
+    })
+  }
+
+  /**
    * May this entry be marked read automatically?
    *
    * The policy only; the caller decides what to do with the answer. The scroll
@@ -754,23 +818,7 @@ export const createReader = (filter: () => EntriesFilter) => {
     entryId: EntryId,
     viaScroll = false,
     opts: { ignoreFeedSetting?: boolean; explicit?: boolean } = {},
-  ): boolean => {
-    // Never auto-read during a search — scrolling results shouldn't mark matches.
-    if (filter().search) return false
-    const entry = entries().find((candidate) => candidate.id === entryId)
-    if (!entry || entry.status === 'read') return false
-    return shouldAutoRead({
-      viewMode: effectiveViewMode(),
-      userHasScrolled: viaScroll ? userHasScrolled : true,
-      disabledAutoReadFeeds: (panel.userPrefs.disabledAutoReadFeeds ?? []) as FeedId[],
-      keepUnreadIds: [...keepUnreadIds],
-      feedId: entry.feedId,
-      entryId,
-      status: 'unread',
-      ignoreFeedSetting: opts.ignoreFeedSetting,
-      explicit: opts.explicit,
-    })
-  }
+  ): boolean => autoReadBlockReason(entryId, viaScroll, opts) === null
 
   const toggleExpanded = (entryId: EntryId): void => {
     if (session.expandedIds.includes(entryId)) {
@@ -1446,6 +1494,8 @@ export const createReader = (filter: () => EntriesFilter) => {
     toggleRead,
     toggleExpanded,
     canAutoRead,
+    autoReadBlockReason,
+    diagnosticSnapshot,
     moveAndRead,
     currentEntryId,
     hasUserScrolled,

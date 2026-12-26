@@ -4,7 +4,6 @@ import type { EntrySummary } from '../shared/types'
 import { READING_TIME_DISPLAY_MIN } from '../shared/prefs'
 import { timeAgoNow } from '../lib/clock'
 import { hapticOff, hapticOn } from '../lib/haptics'
-import { trackCard } from '../lib/observers'
 import { safeUrlProtocol } from '../lib/display/policy'
 import { sinkEntryContent, transformEntryContent } from '../lib/display/render'
 import { formatVideoDuration } from '../lib/display/youtube'
@@ -166,11 +165,6 @@ export const EntryItem = (props: {
     <article
       id={`entry-${props.entry.id}`}
       data-entry-id={props.entry.id}
-      ref={(element) => {
-        // A ref runs once per element, untracked: the id is a one-shot argument
-        // here, not a dependency of this element.
-        return trackCard(element, props.entry.id)
-      }}
       class={[
         'msgFrame relative px-3 py-2.5 border-b border-gray-200',
         unread() ? 'bg-white' : 'bg-gray-100',

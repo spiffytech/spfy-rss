@@ -4,6 +4,7 @@ import { useLocation } from '@solidjs/router'
 import { filterIdentity, hasView as sharedHasView, parseFilterFromUrl } from '../shared/filter'
 import type { EntriesFilter } from '../shared/filter'
 import { startClock } from '../lib/clock'
+import { setDiagnosticSnapshotProvider } from '../lib/diagnostics'
 import { attachPressHaptics, hapticOff, hapticOn } from '../lib/haptics'
 import { attachKeyboard } from '../lib/keyboard'
 import { watchNavIntent } from '../lib/nav-intent'
@@ -50,6 +51,7 @@ export const ReaderPage = () => {
 
   const [isDesktop, setIsDesktop] = createSignal(false)
   const [sidebarOpen, setSidebarOpen] = createSignal(false)
+  let stopSidebarResize: (() => void) | undefined
 
   /** A URL with no identity filter is the home page. */
   const hasView = (): boolean => sharedHasView(filter())
@@ -61,6 +63,7 @@ export const ReaderPage = () => {
     const onChange = () => setIsDesktop(mql.matches)
     onChange()
     mql.addEventListener('change', onChange)
+    setDiagnosticSnapshotProvider(() => r.diagnosticSnapshot())
 
     const stopKeys = attachKeyboard(r, () => {
       setViewMode(r.effectiveViewMode() === 'expanded' ? 'list' : 'expanded')
@@ -104,6 +107,8 @@ export const ReaderPage = () => {
       stopMemory()
       stopSwipe()
       stopHaptics()
+      stopSidebarResize?.()
+      setDiagnosticSnapshotProvider(null)
       mql.removeEventListener('change', onChange)
     }
   })
@@ -176,7 +181,8 @@ export const ReaderPage = () => {
   const MAX_W = 480
   const STORAGE_KEY = 'mf-sidebar-w'
 
-  const sidebarResize = (node: HTMLElement): (() => void) => {
+  const sidebarResize = (node: HTMLElement): void => {
+    stopSidebarResize?.()
     let startX = 0
     let startW = 280
     const setWidth = (width: number) =>
@@ -223,7 +229,7 @@ export const ReaderPage = () => {
       // ignore
     }
     node.addEventListener('pointerdown', onPointerDown)
-    return () => node.removeEventListener('pointerdown', onPointerDown)
+    stopSidebarResize = () => node.removeEventListener('pointerdown', onPointerDown)
   }
 
   return (

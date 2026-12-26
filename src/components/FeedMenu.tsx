@@ -4,7 +4,9 @@ import { useNavigate, useSearchParams } from '@solidjs/router'
 import type { FeedId } from '../shared/ids'
 import { computePopoverPlacement } from '../shared/popover'
 import { DEFAULT_HIDE_EMPTY_FEEDS } from '../shared/prefs'
+import { noteDiagnosticMenu, recordDiagnosticBreadcrumb } from '../lib/diagnostics'
 import { hapticOff, hapticOn, hapticSelect } from '../lib/haptics'
+import { armAutoReadWatchdog } from '../lib/observers'
 import { createSearch } from '../lib/search'
 import { clearScrollMemory } from '../lib/scroll-memory'
 import * as api from '../server/actions'
@@ -57,6 +59,7 @@ export const FeedMenu = () => {
 
   let triggerEl: HTMLButtonElement | undefined
   let panelEl: HTMLDialogElement | undefined
+  let dismissMethod: string | null = null
   const [open, setOpen] = createSignal(false)
 
   const feedId = () => r.filter().feedId
@@ -121,12 +124,16 @@ export const FeedMenu = () => {
     place()
     panelEl.showModal()
     hapticSelect()
+    noteDiagnosticMenu('feed', 'open')
     setOpen(true)
     watchTrigger()
   }
 
   /** Also fires for Escape, so this is the single teardown point. */
   const onClose = (): void => {
+    noteDiagnosticMenu('feed', 'close', dismissMethod ?? 'native')
+    dismissMethod = null
+    armAutoReadWatchdog()
     setOpen(false)
     unwatchTrigger()
   }
@@ -138,11 +145,17 @@ export const FeedMenu = () => {
    * takes a tap.
    */
   const onPanelClick = (event: MouseEvent): void => {
-    if (event.target === panelEl) closePanel()
+    if (event.target === panelEl) {
+      dismissMethod = 'backdrop'
+      closePanel()
+    }
   }
 
-  const closePanel = (): void => {
-    if (panelEl?.open) panelEl.close()
+  const closePanel = (method = 'action'): void => {
+    if (panelEl?.open) {
+      dismissMethod = method
+      panelEl.close()
+    }
   }
 
   /** Every row dismisses the panel, so the action runner owns that. */
@@ -168,12 +181,17 @@ export const FeedMenu = () => {
     return `Mark ${r.markableIds().length} read · keep ${kept}`
   }
 
-  const onViewMode = () =>
-    runAndClose(() => setViewMode(effectiveViewMode() === 'expanded' ? 'list' : 'expanded'))
+  const onViewMode = () => {
+    recordDiagnosticBreadcrumb('feed.view_mode_toggle', {
+      from: effectiveViewMode(),
+    })
+    return runAndClose(() => setViewMode(effectiveViewMode() === 'expanded' ? 'list' : 'expanded'))
+  }
   const onSort = () => runAndClose(() => setSort(r.sortOrder() === 'newest' ? 'oldest' : 'newest'))
   const onToggleAutoRead = () => {
     if (autoReadOff()) hapticOn()
     else hapticOff()
+    recordDiagnosticBreadcrumb('feed.auto_read_toggle', { from_disabled: autoReadOff() })
     return runAndClose(() => toggleAutoRead(feedId() as FeedId))
   }
   const onHideEmptyFeeds = () => {
@@ -184,6 +202,7 @@ export const FeedMenu = () => {
   const onHideReadItems = () => {
     if (r.hidesReadItems()) hapticOff()
     else hapticOn()
+    recordDiagnosticBreadcrumb('feed.read_items_toggle', { from_hidden: r.hidesReadItems() })
     return runAndClose(() => setHideReadItems(!r.hidesReadItems()))
   }
   const onClearSearch = () => runAndClose(() => search.clearSearch())

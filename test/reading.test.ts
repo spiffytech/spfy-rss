@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 
-import { clampNavIndex, isPastReadLine, shouldAutoRead } from '../src/shared/reading'
+import {
+  autoReadBlockReason,
+  clampNavIndex,
+  isPastReadLine,
+  shouldAutoRead,
+} from '../src/shared/reading'
 import type { EntryId, FeedId } from '../src/shared/ids'
 
 const entry = (s: string) => s as EntryId
@@ -73,6 +78,15 @@ describe('shouldAutoRead', () => {
 
   test('blocks read entries', () => {
     expect(shouldAutoRead({ ...base, status: 'read' })).toBe(false)
+  })
+
+  test('names each blocking reason consistently', () => {
+    expect(autoReadBlockReason({ ...base, viewMode: 'list' })).toBe('not-expanded')
+    expect(autoReadBlockReason({ ...base, userHasScrolled: false })).toBe('not-scrolled')
+    expect(autoReadBlockReason({ ...base, feedId: feed('f9') })).toBe('feed-disabled')
+    expect(autoReadBlockReason({ ...base, entryId: entry('e77') })).toBe('kept-unread')
+    expect(autoReadBlockReason({ ...base, status: 'read' })).toBe('already-read')
+    expect(autoReadBlockReason(base)).toBeNull()
   })
 })
 

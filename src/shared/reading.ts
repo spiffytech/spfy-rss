@@ -15,14 +15,15 @@ export interface TrackedRect {
  */
 export const READ_LINE_FRACTION = 0.15
 
+export type AutoReadBlockReason =
+  'not-expanded' | 'not-scrolled' | 'feed-disabled' | 'kept-unread' | 'already-read'
+
 /**
- * Auto-read guard: should the scroll-driven auto-read fire for this entry?
- *   $userHasScrolled && !$disabledAutoReadFeeds.includes(feed_id)
- *     && !$keepUnreadIds.includes(id)
- * (the entry must also be unread — the server re-checks as a second line of
- * defense, but the client shouldn't fire the request for read entries).
+ * Auto-read guard: why the scroll-driven auto-read should not fire for this
+ * entry, or null when it may. Pure so both the reader and diagnostics can name
+ * the reason without disagreeing about the policy.
  */
-export function shouldAutoRead(opts: {
+export function autoReadBlockReason(opts: {
   viewMode: 'expanded' | 'list'
   userHasScrolled: boolean
   disabledAutoReadFeeds: readonly FeedId[]
@@ -42,14 +43,26 @@ export function shouldAutoRead(opts: {
    * Bypasses only the view-mode gate, not the keep-unread/feed guards.
    */
   explicit?: boolean
-}): boolean {
-  return (
-    (opts.explicit || opts.viewMode === 'expanded') &&
-    opts.userHasScrolled &&
-    (opts.ignoreFeedSetting || !opts.disabledAutoReadFeeds.includes(opts.feedId)) &&
-    !opts.keepUnreadIds.includes(opts.entryId) &&
-    opts.status === 'unread'
-  )
+}): AutoReadBlockReason | null {
+  if (!(opts.explicit || opts.viewMode === 'expanded')) return 'not-expanded'
+  if (!opts.userHasScrolled) return 'not-scrolled'
+  if (!opts.ignoreFeedSetting && opts.disabledAutoReadFeeds.includes(opts.feedId)) {
+    return 'feed-disabled'
+  }
+  if (opts.keepUnreadIds.includes(opts.entryId)) return 'kept-unread'
+  if (opts.status !== 'unread') return 'already-read'
+  return null
+}
+
+/**
+ * Auto-read guard: should the scroll-driven auto-read fire for this entry?
+ *   $userHasScrolled && !$disabledAutoReadFeeds.includes(feed_id)
+ *     && !$keepUnreadIds.includes(id)
+ * (the entry must also be unread — the server re-checks as a second line of
+ * defense, but the client shouldn't fire the request for read entries).
+ */
+export function shouldAutoRead(opts: Parameters<typeof autoReadBlockReason>[0]): boolean {
+  return autoReadBlockReason(opts) === null
 }
 
 /**

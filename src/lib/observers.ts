@@ -13,29 +13,157 @@
  */
 import { READ_LINE_FRACTION, isPastReadLine } from '../shared/reading'
 import type { EntryId } from '../shared/ids'
+import {
+  noteReaderScrollEvent,
+  noteReaderScrollPass,
+  noteWatchdogFired,
+  reportDiagnosticAnomaly,
+  reportEventOnce,
+} from './diagnostics'
 import { isProgrammaticScroll, noteUserScrollInput, scrollRoot } from './nav'
 import type { Reader } from './reader'
 
-type TrackedCard = { el: HTMLElement; entryId: EntryId }
-
-const cards = new Set<TrackedCard>()
 let frame: number | null = null
+let activeReader: Reader | null = null
+let blockedPassStreak = 0
+
+type Watchdog = {
+  armedAt: number
+  startedAt: number | null
+  startTop: number
+  scrollEvents: number
+  passes: number
+  inputs: string[]
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+let watchdog: Watchdog | null = null
 
 /** The reading pane's scroll container, from the one definition in ./nav. */
 const scrollContainer = (): HTMLElement | null => scrollRoot()
 
+const clearWatchdog = (): void => {
+  if (watchdog?.timer !== undefined) clearTimeout(watchdog.timer)
+  watchdog = null
+}
+
 /**
- * One pass over the tracked cards: every card whose top edge is above the read
- * line was scrolled past, so it is marked read.
+ * Arm a short post-menu watchdog: if the user moves the pane after dismissing
+ * a menu and no scroll pass frame runs, report the frozen path once. Catches
+ * browser/dialog quirks that produce neither an exception nor normal polling.
+ */
+export const armAutoReadWatchdog = (): void => {
+  if (typeof performance === 'undefined') return
+  clearWatchdog()
+  watchdog = {
+    armedAt: performance.now(),
+    startedAt: null,
+    startTop: 0,
+    scrollEvents: 0,
+    passes: 0,
+    inputs: [],
+    timer: undefined,
+  }
+}
+
+const noteWatchInput = (kind: string): void => {
+  if (!watchdog || watchdog.inputs.length >= 20) return
+  if (watchdog.inputs[watchdog.inputs.length - 1] !== kind) watchdog.inputs.push(kind)
+}
+
+const noteWatchdogPass = (): void => {
+  if (!watchdog || watchdog.startedAt === null) return
+  watchdog.passes++
+  clearWatchdog()
+}
+
+const activeElementSummary = (): Record<string, unknown> | null => {
+  const el = document.activeElement
+  if (!(el instanceof HTMLElement)) return null
+  return {
+    tag: el.tagName.toLowerCase(),
+    testid: el.getAttribute('data-testid') ?? undefined,
+    id: el.id || undefined,
+  }
+}
+
+const scheduleWatchdogCheck = (): void => {
+  if (!watchdog) return
+  watchdog.timer = setTimeout(() => {
+    if (!watchdog) return
+    watchdog.timer = undefined
+    const r = activeReader
+    const container = scrollContainer()
+    if (!r || !container) {
+      clearWatchdog()
+      return
+    }
+    if (document.visibilityState !== 'visible') {
+      clearWatchdog()
+      return
+    }
+    const moved = Math.abs(container.scrollTop - watchdog.startTop)
+    const elapsed = performance.now() - watchdog.armedAt
+    if (moved >= 200) {
+      const data = {
+        moved_px: Math.round(moved),
+        elapsed_ms: Math.round(elapsed),
+        scroll_events: watchdog.scrollEvents,
+        passes: watchdog.passes,
+        inputs: [...watchdog.inputs],
+        scroll_top: Math.round(container.scrollTop),
+        scroll_height: container.scrollHeight,
+        client_height: container.clientHeight,
+        dialog_open: Boolean(document.querySelector('dialog[open]')),
+        active_element: activeElementSummary(),
+        visibility: document.visibilityState,
+        ...r.diagnosticSnapshot(),
+      }
+      noteWatchdogFired()
+      reportDiagnosticAnomaly('scroll-watchdog', 'scroll_watchdog', data)
+      clearWatchdog()
+      return
+    }
+    if (elapsed > 10_000) {
+      clearWatchdog()
+      return
+    }
+    scheduleWatchdogCheck()
+  }, 1_000)
+}
+
+/** Counts unread cards in `ids` already past the read line (explicit-mark recovery). */
+export const countUnreadPastReadLine = (ids: readonly EntryId[]): number => {
+  const container = scrollContainer()
+  if (!container) return 0
+  const rect = container.getBoundingClientRect()
+  const readLineY = rect.top + rect.height * READ_LINE_FRACTION
+  let count = 0
+  for (const id of ids) {
+    const el = document.getElementById(`entry-${id}`)
+    if (!el || el.classList.contains('bg-gray-100')) continue
+    if (isPastReadLine(el.getBoundingClientRect(), readLineY)) count++
+  }
+  return count
+}
+
+/**
+ * One pass over the cards currently in the reading pane: every card whose top
+ * edge is above the read line was scrolled past, so it is marked read.
  *
  * The pass is one animation frame, and one call: the cards it finds travel
  * together as a single mark-read. Coalescing to the frame is what keeps a fast
  * scroll from sending a request per card.
+ *
+ * Reads live DOM instead of keeping a set of mounted cards: a card blocked by
+ * a transient guard (or whose mark-read fails and reverts) must stay eligible
+ * for the next pass. Deleting it from a tracker would forget it for the rest
+ * of the session.
  */
 export const markScrolledPastRead = (r: Reader): void => {
   if (frame != null) return
   frame = requestAnimationFrame(() => {
     frame = null
+    noteWatchdogPass()
     // canAutoRead owns the full guard; this is just the cheapest pre-check.
     if (!r.hasUserScrolled()) return
     const container = scrollContainer()
@@ -43,14 +171,37 @@ export const markScrolledPastRead = (r: Reader): void => {
     const rect = container.getBoundingClientRect()
     const readLineY = rect.top + rect.height * READ_LINE_FRACTION
     const scrolledPast: EntryId[] = []
-    for (const card of [...cards]) {
-      if (!card.el.isConnected) {
-        cards.delete(card)
-      } else if (isPastReadLine(card.el.getBoundingClientRect(), readLineY)) {
-        cards.delete(card)
-        if (r.canAutoRead(card.entryId, true)) scrolledPast.push(card.entryId)
+    const blocked: Record<string, number> = {}
+    let domCards = 0
+    for (const card of container.querySelectorAll<HTMLElement>('[data-entry-id]')) {
+      domCards++
+      if (!isPastReadLine(card.getBoundingClientRect(), readLineY)) continue
+      const entryId = card.dataset['entryId'] as EntryId | undefined
+      if (!entryId) {
+        blocked['missing-id'] = (blocked['missing-id'] ?? 0) + 1
+        continue
       }
+      const reason = r.autoReadBlockReason(entryId, true)
+      if (reason === null) scrolledPast.push(entryId)
+      else if (reason !== 'already-read') blocked[reason] = (blocked[reason] ?? 0) + 1
     }
+    const blockedCount = Object.values(blocked).reduce((sum, count) => sum + count, 0)
+    if (blockedCount > 0) {
+      blockedPassStreak++
+      if (blockedPassStreak >= 2) {
+        const reasonsKey = Object.keys(blocked).sort().join(',')
+        reportEventOnce(`auto-read-blocked:${reasonsKey}`, 'reader.auto_read_blocked', {
+          reasons: blocked,
+          streak: blockedPassStreak,
+          dom_cards: domCards,
+          scroll_top: Math.round(container.scrollTop),
+          ...r.diagnosticSnapshot(),
+        })
+      }
+    } else if (scrolledPast.length > 0) {
+      blockedPassStreak = 0
+    }
+    noteReaderScrollPass(scrolledPast.length, blocked)
     if (scrolledPast.length > 0) r.markRead(scrolledPast)
   })
 }
@@ -63,6 +214,7 @@ export const markScrolledPastRead = (r: Reader): void => {
  * Returns the cleanup.
  */
 export const watchScroll = (r: Reader): (() => void) => {
+  activeReader = r
   const onUserInput = (event: Event): void => {
     const container = scrollContainer()
     if (!container) return
@@ -72,6 +224,7 @@ export const watchScroll = (r: Reader): (() => void) => {
     } else if (!(target instanceof Node) || !container.contains(target)) {
       return
     }
+    noteWatchInput(event.type)
     noteUserScrollInput()
   }
 
@@ -95,6 +248,15 @@ export const watchScroll = (r: Reader): (() => void) => {
       r.onManualJump()
       return
     }
+    noteReaderScrollEvent()
+    if (watchdog) {
+      watchdog.scrollEvents++
+      if (watchdog.startedAt === null) {
+        watchdog.startedAt = performance.now()
+        watchdog.startTop = container.scrollTop
+        scheduleWatchdogCheck()
+      }
+    }
     noteUserScrollInput()
     r.onUserScroll()
     markScrolledPastRead(r)
@@ -105,22 +267,12 @@ export const watchScroll = (r: Reader): (() => void) => {
   document.addEventListener('touchmove', onUserInput, { capture: true, passive: true })
   document.addEventListener('pointerdown', onUserInput, { capture: true, passive: true })
   return () => {
+    if (activeReader === r) activeReader = null
+    clearWatchdog()
     document.removeEventListener('scroll', onScroll, { capture: true })
     document.removeEventListener('wheel', onUserInput, { capture: true })
     document.removeEventListener('touchmove', onUserInput, { capture: true })
     document.removeEventListener('pointerdown', onUserInput, { capture: true })
-  }
-}
-
-/**
- * Track one entry card for the scroll pass. Call from a `ref` callback; the
- * returned function is the cleanup.
- */
-export const trackCard = (node: HTMLElement, entryId: EntryId): (() => void) => {
-  const card: TrackedCard = { el: node, entryId }
-  cards.add(card)
-  return () => {
-    cards.delete(card)
   }
 }
 

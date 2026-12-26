@@ -2,7 +2,9 @@ import { onSettled } from 'solid-js'
 
 import type { EntryId } from '../shared/ids'
 import { POPOVER_GAP, POPOVER_MARGIN, computePopoverPlacement } from '../shared/popover'
+import { noteDiagnosticMenu, reportEventOnce } from '../lib/diagnostics'
 import { hapticSelect } from '../lib/haptics'
+import { armAutoReadWatchdog, countUnreadPastReadLine } from '../lib/observers'
 import { useReader } from '../lib/reader-context'
 
 /** Room two menu rows need; below that the menu is worth flipping above. */
@@ -26,6 +28,7 @@ export const EntryMenu = (props: {
 }) => {
   const r = useReader()
   let panelEl: HTMLDialogElement | undefined
+  let dismissMethod: string | null = null
 
   const above = () => r.rangeIds(props.anchor.id, 'above').length
   const below = () => r.rangeIds(props.anchor.id, 'below').length
@@ -59,16 +62,31 @@ export const EntryMenu = (props: {
     place()
     panelEl?.showModal()
     hapticSelect()
+    noteDiagnosticMenu('entry', 'open')
   })
 
   const run = (direction: 'above' | 'below'): void => {
+    dismissMethod = direction
+    const ids = r.rangeIds(props.anchor.id, direction)
+    const recovered = countUnreadPastReadLine(ids)
     r.markRange(props.anchor.id, direction)
+    if (recovered > 0) {
+      reportEventOnce('explicit-mark-recovery', 'reader.explicit_mark_recovered', {
+        direction,
+        marked_count: ids.length,
+        past_read_line_count: recovered,
+        ...r.diagnosticSnapshot(),
+      })
+    }
     panelEl?.close()
   }
 
   /** A click on the dialog element itself landed on the backdrop. */
   const onPanelClick = (event: MouseEvent): void => {
-    if (event.target === panelEl) panelEl.close()
+    if (event.target === panelEl) {
+      dismissMethod = 'backdrop'
+      panelEl.close()
+    }
   }
 
   return (
@@ -79,7 +97,12 @@ export const EntryMenu = (props: {
       aria-label="Entry actions"
       class="inset-auto m-0 max-w-none max-h-none bg-white border border-line rounded-xl shadow-xl text-sm overflow-y-auto overscroll-contain backdrop:bg-black/40"
       onClick={onPanelClick}
-      onClose={() => props.onClose()}
+      onClose={() => {
+        noteDiagnosticMenu('entry', 'close', dismissMethod ?? 'native')
+        dismissMethod = null
+        armAutoReadWatchdog()
+        props.onClose()
+      }}
     >
       <div class="p-2 flex flex-col gap-1">
         <button

@@ -989,6 +989,73 @@ it('reading behaviours: windowing, auto-read on scroll, and click semantics', as
   }
 }, 45_000)
 
+// A card that crosses the read line while auto-read is blocked must stay
+// eligible: once the guard clears, the next scroll pass marks it read. The old
+// tracker deleted each card on its first crossing, so these rows stayed unread
+// for the rest of the session.
+it('auto-read recovers cards crossed while the feed setting was off', async () => {
+  restoreUnread()
+  const feedId = fixtureFeedId()
+  setFixturePrefs({ viewMode: 'expanded', hideReadItems: false, sort: 'oldest' })
+  const resetPrefs = openDatabase(fixtureDbPath)
+  resetPrefs.sqlite.run('DELETE FROM user_prefs WHERE scope = ?', ['user'])
+  resetPrefs.sqlite.close()
+
+  const view = new Bun.WebView({ width: 1100, height: 800 })
+  try {
+    await signIn(view)
+    await clearScrollMemory(view)
+    await openFeedView(view, feedId)
+    await view.evaluate(until('return document.querySelectorAll("[data-entry-id]").length >= 20'))
+
+    const toggleAutoRead = async (): Promise<string> => {
+      await view.click('[data-testid="feed-menu-trigger"]')
+      await view.evaluate(until(`return document.querySelector('dialog[open]') ? 1 : 0`))
+      const label = (await view.evaluate(
+        `(() => { const b = [...document.querySelectorAll('dialog[open] button')].find((x) => (x.textContent ?? '').includes('Auto-read')); return b ? b.textContent.trim() : '' })()`,
+      )) as string
+      await view.evaluate(
+        `(() => { const b = [...document.querySelectorAll('dialog[open] button')].find((x) => (x.textContent ?? '').includes('Auto-read')); b.click(); return true })()`,
+      )
+      await view.evaluate(until(`return document.querySelector('dialog[open]') ? 0 : 1`))
+      return label
+    }
+
+    expect(await toggleAutoRead()).toContain('Auto-read: enabled')
+    await view.evaluate(
+      `(() => { const el = document.querySelector('[data-testid="entry-scroll"]'); el.scrollTop = 2400; return el.scrollTop })()`,
+    )
+    await Bun.sleep(400)
+    const crossed = (await view.evaluate(`(() => {
+      const el = document.querySelector('[data-testid="entry-scroll"]')
+      const rect = el.getBoundingClientRect()
+      const line = rect.top + rect.height * 0.15
+      return JSON.stringify([...document.querySelectorAll('[data-entry-id]')]
+        .filter((a) => a.getBoundingClientRect().top < line && !a.className.includes('bg-gray-100'))
+        .map((a) => a.dataset.entryId))
+    })()`)) as string
+    const crossedIds = JSON.parse(crossed) as string[]
+    expect(crossedIds.length).toBeGreaterThan(0)
+
+    expect(await toggleAutoRead()).toContain('Auto-read: disabled')
+    await view.evaluate(
+      `(() => { const el = document.querySelector('[data-testid="entry-scroll"]'); el.scrollTop = 2800; return el.scrollTop })()`,
+    )
+    const healed = (await view.evaluate(
+      until(
+        `const ids = ${JSON.stringify(crossedIds)}; return ids.every((id) => { const a = document.getElementById('entry-' + id); return a && a.className.includes('bg-gray-100') }) ? 'read' : ''`,
+        5_000,
+      ),
+    )) as string
+    expect(healed).toBe('read')
+  } finally {
+    await view.close()
+    const cleanup = openDatabase(fixtureDbPath)
+    cleanup.sqlite.run('DELETE FROM user_prefs WHERE scope IN (?, ?)', ['user', `feed:${feedId}`])
+    cleanup.sqlite.close()
+  }
+}, 60_000)
+
 it('URL shape survives the back button', async () => {
   const view = new Bun.WebView({ width: 1100, height: 800 })
   try {

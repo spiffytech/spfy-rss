@@ -4,15 +4,22 @@
  * poster and play button unstyled. Pulled into our own stylesheet so there is
  * one CSS request and no runtime guessing at an asset URL. */
 @import 'lite-youtube-embed/src/lite-yt-embed.css';
+@import './fonts.generated.css';
 
 /* Design tokens: font stacks (Inter UI / Lora reading) + semantic color
- * aliases. Google Fonts are <link>ed in `src/Document.tsx`; these stacks fall back
- * gracefully to system faces if the network fonts are slow/unavailable. */
+ * aliases. Font faces are self-hosted (src/fonts/fonts.css, hashed into
+ * /assets/fonts by scripts/sync-fonts.ts); the stacks fall back to system faces
+ * for anything those do not carry. Noto Sans Symbols 2 is the final text
+ * fallback for unusual symbols (star ratings, dingbats), after the system emoji
+ * fonts so emoji stay color. */
 @theme {
   --font-sans:
     'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans',
-    Arial, sans-serif;
-  --font-serif: 'Lora', ui-serif, Georgia, 'Times New Roman', serif;
+    Arial, 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', 'Noto Sans Symbols 2',
+    sans-serif;
+  --font-serif:
+    'Lora', ui-serif, Georgia, 'Times New Roman', 'Apple Color Emoji', 'Segoe UI Emoji',
+    'Noto Color Emoji', 'Noto Sans Symbols 2', serif;
 
   --color-accent: oklch(52% 0.105 223.128); /* cyan-700 */
   --color-surface: oklch(98.5% 0.002 247.839); /* gray-50 */

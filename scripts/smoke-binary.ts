@@ -89,7 +89,8 @@ try {
   if (!asset) fail('HTML shell has no hashed client asset')
 
   const style = await fetch(`${base}/style.css`)
-  if (style.status !== 200 || !(await style.text()).trim()) fail('/style.css is missing')
+  const styleText = await style.text()
+  if (style.status !== 200 || !styleText.trim()) fail('/style.css is missing')
 
   const clientAsset = await fetch(`${base}${asset}`)
   if (clientAsset.status !== 200) fail(`${asset} returned ${clientAsset.status}`)
@@ -97,6 +98,18 @@ try {
     fail(`${asset} is not immutable-cached`)
   }
   await clientAsset.arrayBuffer()
+
+  const fontAsset = styleText.match(/\/assets\/fonts\/[^'")]+\.woff2/)?.[0]
+  if (!fontAsset) fail('/style.css has no hashed font asset')
+  const font = await fetch(`${base}${fontAsset}`)
+  if (font.status !== 200) fail(`${fontAsset} returned ${font.status}`)
+  if (font.headers.get('content-type') !== 'font/woff2') {
+    fail(`${fontAsset} has content-type ${font.headers.get('content-type')}`)
+  }
+  if (!font.headers.get('cache-control')?.includes('immutable')) {
+    fail(`${fontAsset} is not immutable-cached`)
+  }
+  await font.arrayBuffer()
 
   const migrated = new Database(dbPath)
   try {

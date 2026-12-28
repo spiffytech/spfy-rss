@@ -24,3 +24,13 @@ LICENSES/MIT.txt):
 
 SPDX-License-Identifier: Apache-2.0 AND MIT (for the respective ported files;
 each ported file carries its own SPDX header)
+
+This product includes the following fonts, licensed under the SIL Open Font
+License, Version 1.1 (full text in LICENSES/OFL-1.1.txt):
+
+  - Inter (https://github.com/rsms/inter)
+    Copyright (c) 2016 The Inter Project Authors
+  - Lora (https://github.com/cyrealtype/Lora-Cyrillic)
+    Copyright 2011 The Lora Project Authors, with Reserved Font Name "Lora"
+  - Noto Sans Symbols 2 (https://github.com/notofonts/noto-fonts)
+    Copyright 2018 The Noto Project Authors

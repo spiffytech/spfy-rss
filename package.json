@@ -8,13 +8,14 @@
     "bun": ">=1.5.0"
   },
   "scripts": {
-    "dev": "bun run --parallel --no-exit-on-error dev:web dev:worker dev:css",
+    "dev": "bun run fonts:sync && bun run --parallel --no-exit-on-error dev:web dev:worker dev:css",
     "dev:web": "bun --bun vite dev",
     "dev:worker": "bun --watch src/startup-cli.ts",
     "dev:css": "bun run build:css -- --watch",
     "build": "bun run build:css && bun --bun vite build",
     "build:binary": "bun run build && bun run scripts/embed-client-assets.ts && bun compile --format=esm --minify --no-compile-autoload-dotenv --no-compile-autoload-bunfig ./compile-entry.ts --outfile ./spfy-rss && rm -f ./spfy-rss.map",
-    "build:css": "bunx @tailwindcss/cli -i ./src/app.css -o ./public/style.css",
+    "build:css": "bun run fonts:sync && bunx @tailwindcss/cli -i ./src/app.css -o ./public/style.css",
+    "fonts:sync": "bun run scripts/sync-fonts.ts",
     "start": "bun server.ts",
     "preview": "bun run build && bun server.ts",
     "test": "bun test",

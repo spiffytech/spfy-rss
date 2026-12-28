@@ -32,12 +32,6 @@ export default function Document(props: { children?: JSX.Element }) {
         <link rel="icon" href="/favicon.png" sizes="192x192" type="image/png" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <link rel="stylesheet" href="/style.css" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;1,400;1,500;1,600&display=swap"
-          rel="stylesheet"
-        />
         {typeof process !== 'undefined' && process.env.__STRYKER_ACTIVE_MUTANT__ !== undefined && (
           // Stryker sets the active mutant in the test process; the browser
           // bundle cannot read process.env, so the test server passes it here.

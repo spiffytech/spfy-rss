@@ -188,7 +188,9 @@ export const EntryItem = (props: {
           title={friendlyDate(props.entry.publishedAt)}
           ref={friendlyDateRef(props.entry.publishedAt)}
         >
-          {timeAgoNow(props.entry.publishedAt)}
+          {/* Keep hit-testing off the text node: Android's long-press link menu
+              reads `title` from the hit element, not a child text node. */}
+          <span class="pointer-events-none">{timeAgoNow(props.entry.publishedAt)}</span>
         </a>
         <button
           type="button"

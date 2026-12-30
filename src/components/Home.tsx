@@ -102,7 +102,13 @@ export const Home = () => {
                               }
                               ref={friendlyDateRef(feed.latestUnreadAt)}
                             >
-                              {feed.latestUnreadAt === null ? '' : timeAgoNow(feed.latestUnreadAt)}
+                              {/* Keep hit-testing off the text node so Android
+                                  long-press reads the title from this element. */}
+                              <span class="pointer-events-none">
+                                {feed.latestUnreadAt === null
+                                  ? ''
+                                  : timeAgoNow(feed.latestUnreadAt)}
+                              </span>
                             </span>
                           </span>
                         </a>

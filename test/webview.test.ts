@@ -2590,7 +2590,10 @@ it('the sidebar shows newest-unread age and the top bar shows no unread count', 
       return {
         age: row?.querySelector('[data-testid="feed-age"]')?.textContent.trim() ?? '',
         ageTitle: row?.querySelector('[data-testid="feed-age"]')?.getAttribute('title') ?? null,
+        ageHitSafe:
+          row?.querySelector('[data-testid="feed-age"] > span.pointer-events-none') !== null,
         mtimeTitle: mtime?.getAttribute('title') ?? null,
+        mtimeHitSafe: mtime?.querySelector(':scope > span.pointer-events-none') !== null,
         mtimeEntryId: mtime?.closest('[data-entry-id]')?.getAttribute('data-entry-id') ?? null,
         counts: document.querySelectorAll('[data-testid="feed-count"]').length,
         topBarCount: document.querySelectorAll('[data-testid="feed-menu-count"]').length,
@@ -2598,7 +2601,9 @@ it('the sidebar shows newest-unread age and the top bar shows no unread count', 
     })()`)) as {
       age: string
       ageTitle: string | null
+      ageHitSafe: boolean
       mtimeTitle: string | null
+      mtimeHitSafe: boolean
       mtimeEntryId: string | null
       counts: number
       topBarCount: number
@@ -2615,8 +2620,10 @@ it('the sidebar shows newest-unread age and the top bar shows no unread count', 
     db.sqlite.close()
     expect(report.age).toMatch(/^(now|\d+[mhdMy])$/)
     expect(report.ageTitle).toBe(await browserFriendlyDate(view, latest.ms))
+    expect(report.ageHitSafe).toBe(true)
     expect(entry).not.toBeNull()
     expect(report.mtimeTitle).toBe(await browserFriendlyDate(view, entry!.ms))
+    expect(report.mtimeHitSafe).toBe(true)
     expect(report.counts).toBe(0)
     expect(report.topBarCount).toBe(0)
 

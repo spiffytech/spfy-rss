@@ -183,7 +183,8 @@ export const FeedPanel = () => {
             aria-label={fetchWarning(props.feed) ?? 'Fetch errors'}
             title={fetchWarning(props.feed) ?? 'Fetch errors'}
           >
-            ⚠️
+            {/* Keep hit-testing off the text node so long-press reads this span's title. */}
+            <span class="pointer-events-none">⚠️</span>
           </span>
         </Show>
         <Show when={r.isFavorite(props.feed.id)}>
@@ -201,7 +202,9 @@ export const FeedPanel = () => {
           title={ageTitle(props.feed.latestUnreadAt)}
           ref={friendlyDateRef(props.feed.latestUnreadAt)}
         >
-          {ageLabel(props.feed.latestUnreadAt)}
+          {/* Keep hit-testing off the text node so Android long-press reads the
+              title from this element. */}
+          <span class="pointer-events-none">{ageLabel(props.feed.latestUnreadAt)}</span>
         </span>
         <button
           type="button"

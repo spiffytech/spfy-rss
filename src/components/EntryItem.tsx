@@ -180,18 +180,15 @@ export const EntryItem = (props: {
       </Show>
 
       <div class="msgButtons flex items-center gap-x-1 md:gap-x-2 text-xs">
-        <a
-          class="mtime text-gray-500 hover:text-gray-700 px-1.5 min-h-11 md:min-h-9 flex items-center"
-          href={link() ?? undefined}
-          target="_blank"
-          rel="noreferrer"
+        <span
+          class="mtime text-gray-500 px-1.5 min-h-11 md:min-h-9 flex items-center"
           title={friendlyDate(props.entry.publishedAt)}
           ref={friendlyDateRef(props.entry.publishedAt)}
         >
-          {/* Keep hit-testing off the text node: Android's long-press link menu
+          {/* Keep hit-testing off the text node: Android's long-press tooltip
               reads `title` from the hit element, not a child text node. */}
           <span class="pointer-events-none">{timeAgoNow(props.entry.publishedAt)}</span>
-        </a>
+        </span>
         <button
           type="button"
           data-haptic-skip

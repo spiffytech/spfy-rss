@@ -2594,6 +2594,8 @@ it('the sidebar shows newest-unread age and the top bar shows no unread count', 
           row?.querySelector('[data-testid="feed-age"] > span.pointer-events-none') !== null,
         mtimeTitle: mtime?.getAttribute('title') ?? null,
         mtimeHitSafe: mtime?.querySelector(':scope > span.pointer-events-none') !== null,
+        mtimeTag: mtime?.tagName ?? null,
+        mtimeHref: mtime?.getAttribute('href') ?? null,
         mtimeEntryId: mtime?.closest('[data-entry-id]')?.getAttribute('data-entry-id') ?? null,
         counts: document.querySelectorAll('[data-testid="feed-count"]').length,
         topBarCount: document.querySelectorAll('[data-testid="feed-menu-count"]').length,
@@ -2604,6 +2606,8 @@ it('the sidebar shows newest-unread age and the top bar shows no unread count', 
       ageHitSafe: boolean
       mtimeTitle: string | null
       mtimeHitSafe: boolean
+      mtimeTag: string | null
+      mtimeHref: string | null
       mtimeEntryId: string | null
       counts: number
       topBarCount: number
@@ -2624,6 +2628,9 @@ it('the sidebar shows newest-unread age and the top bar shows no unread count', 
     expect(entry).not.toBeNull()
     expect(report.mtimeTitle).toBe(await browserFriendlyDate(view, entry!.ms))
     expect(report.mtimeHitSafe).toBe(true)
+    // The age is a label, not a duplicate of the title link.
+    expect(report.mtimeTag).toBe('SPAN')
+    expect(report.mtimeHref).toBeNull()
     expect(report.counts).toBe(0)
     expect(report.topBarCount).toBe(0)
 

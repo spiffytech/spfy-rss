@@ -4,8 +4,8 @@ import { useNavigate } from '@solidjs/router'
 import type { FeedInfo } from '../shared/types'
 import { DEFAULT_HIDE_EMPTY_FEEDS } from '../shared/prefs'
 import { hasView } from '../shared/filter'
-import { compareTitlesCI } from '../shared/util'
-import { timeAgoNow } from '../lib/clock'
+import { compareTitlesCI, friendlyDate } from '../shared/util'
+import { friendlyDateRef, timeAgoNow } from '../lib/clock'
 import { autofocus } from '../lib/observers'
 import { useReader } from '../lib/reader-context'
 import { FeedIcon } from './FeedIcon'
@@ -36,6 +36,8 @@ export const FeedPanel = () => {
   // Favorites first, then case-insensitive alphabetical order. Grouping below
   // preserves this order within Uncategorized and every folder.
   const ageLabel = (ms: number | null): string => (ms === null ? '' : timeAgoNow(ms))
+  const ageTitle = (ms: number | null): string | undefined =>
+    ms === null ? undefined : friendlyDate(ms)
 
   const sortedFeeds = createMemo(() =>
     [...r.panel.feeds].sort(
@@ -86,7 +88,9 @@ export const FeedPanel = () => {
     const parts = [
       `${feed.parsingErrorCount} fetch ${feed.parsingErrorCount === 1 ? 'error' : 'errors'}`,
     ]
-    if (feed.lastErrorAt !== null) parts.push(`last tried ${timeAgoNow(feed.lastErrorAt)}`)
+    if (feed.lastErrorAt !== null) {
+      parts.push(`last tried ${timeAgoNow(feed.lastErrorAt)} (${friendlyDate(feed.lastErrorAt)})`)
+    }
     if (feed.lastError) parts.push(feed.lastError)
     return parts.join(' · ')
   }
@@ -194,6 +198,8 @@ export const FeedPanel = () => {
         <span
           data-testid="feed-age"
           class="text-xs text-gray-500 transition-opacity duration-150 group-hover:delay-250 group-hover:opacity-0"
+          title={ageTitle(props.feed.latestUnreadAt)}
+          ref={friendlyDateRef(props.feed.latestUnreadAt)}
         >
           {ageLabel(props.feed.latestUnreadAt)}
         </span>

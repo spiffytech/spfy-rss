@@ -1326,6 +1326,10 @@ it('home lists favorited feeds and nothing else', async () => {
                   const c = link.querySelector('[data-testid="home-favorite-age"]')
                   return c ? c.textContent.trim() : null
                 })(),
+                ageTitle: (() => {
+                  const c = link.querySelector('[data-testid="home-favorite-age"]')
+                  return c ? c.getAttribute('title') : null
+                })(),
               })
               if (Date.now() > deadline) return resolve(null)
               setTimeout(tick, 50)
@@ -1341,6 +1345,7 @@ it('home lists favorited feeds and nothing else', async () => {
       href: string
       starred: boolean
       age: string | null
+      ageTitle: string | null
     } | null
     console.log('home after favoriting:', JSON.stringify(after))
     expect(after).not.toBeNull()
@@ -1351,8 +1356,20 @@ it('home lists favorited feeds and nothing else', async () => {
     expect(after!.href).toMatch(/^\/?\?feed=/)
     expect(after!.starred).toBe(true) // sidebar marks it too
     // The newest-unread age rides along, so the home page shows how fresh the
-    // unread backlog is without opening the feed.
+    // unread backlog is without opening the feed. Its tooltip is a friendly
+    // absolute date, not the raw relative label.
     expect(after!.age).toMatch(/^(now|\d+[mhdMy])$/)
+    const newestUnread = (() => {
+      const db = openDatabase(fixtureDbPath)
+      const row = db.sqlite
+        .query(
+          'SELECT max(published_at) AS ms FROM entries WHERE feed_id = ? AND read_at IS NULL AND removed_at IS NULL',
+        )
+        .get(fixtureFeedId()) as { ms: number }
+      db.sqlite.close()
+      return row.ms
+    })()
+    expect(after!.ageTitle).toBe(await browserFriendlyDate(view, newestUnread))
 
     // A favorite with nothing unread is NOT listed — but the page must not
     // claim there are no favorites either. It has to say the real reason.
@@ -2569,15 +2586,66 @@ it('the sidebar shows newest-unread age and the top bar shows no unread count', 
     const report = (await view.evaluate(`(() => {
       const a = document.querySelector('[data-testid="feed-panel"] a[href="/?feed=${feedId}"]')
       const row = a && a.closest('li')
+      const mtime = document.querySelector('.mtime')
       return {
         age: row?.querySelector('[data-testid="feed-age"]')?.textContent.trim() ?? '',
+        ageTitle: row?.querySelector('[data-testid="feed-age"]')?.getAttribute('title') ?? null,
+        mtimeTitle: mtime?.getAttribute('title') ?? null,
+        mtimeEntryId: mtime?.closest('[data-entry-id]')?.getAttribute('data-entry-id') ?? null,
         counts: document.querySelectorAll('[data-testid="feed-count"]').length,
         topBarCount: document.querySelectorAll('[data-testid="feed-menu-count"]').length,
       }
-    })()`)) as { age: string; counts: number; topBarCount: number }
+    })()`)) as {
+      age: string
+      ageTitle: string | null
+      mtimeTitle: string | null
+      mtimeEntryId: string | null
+      counts: number
+      topBarCount: number
+    }
+    const db = openDatabase(fixtureDbPath)
+    const latest = db.sqlite
+      .query(
+        'SELECT max(published_at) AS ms FROM entries WHERE feed_id = ? AND read_at IS NULL AND removed_at IS NULL',
+      )
+      .get(feedId) as { ms: number }
+    const entry = db.sqlite
+      .query('SELECT published_at AS ms FROM entries WHERE id = ?')
+      .get(report.mtimeEntryId) as { ms: number } | null
+    db.sqlite.close()
     expect(report.age).toMatch(/^(now|\d+[mhdMy])$/)
+    expect(report.ageTitle).toBe(await browserFriendlyDate(view, latest.ms))
+    expect(entry).not.toBeNull()
+    expect(report.mtimeTitle).toBe(await browserFriendlyDate(view, entry!.ms))
     expect(report.counts).toBe(0)
     expect(report.topBarCount).toBe(0)
+
+    // A fetch-error warning that mentions when the feed was last tried carries
+    // the friendly date beside the relative label.
+    const errorAt = Date.now() - 5 * 60_000
+    const update = openDatabase(fixtureDbPath)
+    update.sqlite.run(
+      'UPDATE feeds SET parsing_error_count = 2, last_error_at = ?, last_error = ? WHERE id = ?',
+      [errorAt, 'boom', feedId],
+    )
+    update.sqlite.close()
+    try {
+      await view.navigate(`${BASE}/?feed=${feedId}`)
+      const warning = (await view.evaluate(
+        until(
+          `const e = document.querySelector('[data-testid="feed-error"]'); return e ? (e.getAttribute('title') || '') : ''`,
+          5_000,
+        ),
+      )) as string
+      expect(warning).toContain(await browserFriendlyDate(view, errorAt))
+    } finally {
+      const restore = openDatabase(fixtureDbPath)
+      restore.sqlite.run(
+        'UPDATE feeds SET parsing_error_count = 1, last_error_at = NULL, last_error = NULL WHERE id = ?',
+        [feedId],
+      )
+      restore.sqlite.close()
+    }
   } finally {
     await view.close()
   }
@@ -2808,6 +2876,12 @@ const loadAllRows = async (view: Bun.WebView): Promise<{ rows: number; total: nu
   }
   return { rows: previous, total }
 }
+
+/** The friendly date title a relative-time label should carry, in the browser's locale/time zone. */
+const browserFriendlyDate = (view: Bun.WebView, ms: number): Promise<string> =>
+  view.evaluate(
+    `new Date(${ms}).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })`,
+  ) as Promise<string>
 
 /** The newest-unread age label the sidebar shows for one feed. */
 const sidebarAge = async (view: Bun.WebView, feedId: string): Promise<string> =>

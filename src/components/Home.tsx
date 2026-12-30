@@ -2,8 +2,8 @@ import { For, Show, createMemo } from 'solid-js'
 
 import type { CategoryId } from '../shared/ids'
 import type { FeedInfo } from '../shared/types'
-import { compareTitlesCI } from '../shared/util'
-import { timeAgoNow } from '../lib/clock'
+import { compareTitlesCI, friendlyDate } from '../shared/util'
+import { friendlyDateRef, timeAgoNow } from '../lib/clock'
 import { useReader } from '../lib/reader-context'
 import { FeedIcon } from './FeedIcon'
 
@@ -95,6 +95,12 @@ export const Home = () => {
                             <span
                               data-testid="home-favorite-age"
                               class="shrink-0 text-xs text-gray-500 tabular-nums"
+                              title={
+                                feed.latestUnreadAt === null
+                                  ? undefined
+                                  : friendlyDate(feed.latestUnreadAt)
+                              }
+                              ref={friendlyDateRef(feed.latestUnreadAt)}
                             >
                               {feed.latestUnreadAt === null ? '' : timeAgoNow(feed.latestUnreadAt)}
                             </span>

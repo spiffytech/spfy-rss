@@ -39,6 +39,19 @@ export function computeUnreadCount(
   return Object.values(unreads).reduce((a, b) => a + b, 0)
 }
 
+/**
+ * Friendly absolute date for a relative-time label's tooltip, e.g.
+ * "Dec 30, 2026, 3:45 PM". Formatting follows the runtime's locale and time
+ * zone.
+ */
+export function friendlyDate(ms: number): string {
+  if (Number.isNaN(ms)) return ''
+  return new Date(ms).toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  })
+}
+
 /** Compact relative-time label ("5m", "3d", "2y"). */
 export function timeAgo(ms: number, now: number = Date.now()): string {
   if (Number.isNaN(ms)) return ''

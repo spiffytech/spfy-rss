@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js'
 
-import { timeAgo } from '../shared/util'
+import { friendlyDate, timeAgo } from '../shared/util'
 
 /**
  * Shared wall clock for relative-time labels.
@@ -44,3 +44,17 @@ export const currentTime = (): number => (typeof window === 'undefined' ? Date.n
 
 /** Relative-time label that ticks as the wall clock advances. */
 export const timeAgoNow = (ms: number): string => timeAgo(ms, currentTime())
+
+/**
+ * Ref callback for a relative-time label's tooltip: a friendly absolute date.
+ * Solid adopts server-rendered attributes during hydration without re-running
+ * their expressions, so the SSR title would keep the server's locale and time
+ * zone; writing it from the ref restores the browser's.
+ */
+export const friendlyDateRef =
+  (ms: number | null) =>
+  (element: HTMLElement): void => {
+    const title = ms === null ? '' : friendlyDate(ms)
+    if (title) element.title = title
+    else element.removeAttribute('title')
+  }

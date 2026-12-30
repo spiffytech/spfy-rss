@@ -11,7 +11,7 @@
  */
 import { describe, expect, test } from 'bun:test'
 
-import { computeUnreadCount, compareTitlesCI, timeAgo } from '../src/shared/util'
+import { computeUnreadCount, compareTitlesCI, friendlyDate, timeAgo } from '../src/shared/util'
 
 describe('computeUnreadCount', () => {
   const feeds = [
@@ -39,6 +39,19 @@ describe('computeUnreadCount', () => {
 
   test('Latest sums everything', () => {
     expect(computeUnreadCount({}, feeds, unreads)).toBe(12)
+  })
+})
+
+describe('friendlyDate', () => {
+  test('formats a timestamp with the runtime locale', () => {
+    const ms = 1_750_000_000_000
+    expect(friendlyDate(ms)).toBe(
+      new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }),
+    )
+  })
+
+  test('invalid input renders empty', () => {
+    expect(friendlyDate(Number.NaN)).toBe('')
   })
 })
 

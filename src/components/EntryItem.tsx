@@ -2,7 +2,8 @@ import { Show, createEffect, createSignal } from 'solid-js'
 
 import type { EntrySummary } from '../shared/types'
 import { READING_TIME_DISPLAY_MIN } from '../shared/prefs'
-import { timeAgoNow } from '../lib/clock'
+import { friendlyDate } from '../shared/util'
+import { friendlyDateRef, timeAgoNow } from '../lib/clock'
 import { hapticOff, hapticOn } from '../lib/haptics'
 import { safeUrlProtocol } from '../lib/display/policy'
 import { sinkEntryContent, transformEntryContent } from '../lib/display/render'
@@ -184,7 +185,8 @@ export const EntryItem = (props: {
           href={link() ?? undefined}
           target="_blank"
           rel="noreferrer"
-          title={new Date(props.entry.publishedAt).toISOString()}
+          title={friendlyDate(props.entry.publishedAt)}
+          ref={friendlyDateRef(props.entry.publishedAt)}
         >
           {timeAgoNow(props.entry.publishedAt)}
         </a>
